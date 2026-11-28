@@ -60,6 +60,15 @@ fn require_valid_metadata(metadata: &String) {
     }
 }
 
+/// Adds two non-negative pledge amounts, failing with a stable panic instead of
+/// wrapping when the result does not fit in an `i128`. Amounts are supplied by
+/// callers, so an overflow must reject the pledge before any token movement or
+/// storage write rather than corrupting the campaign accounting.
+fn checked_amount_add(a: i128, b: i128) -> i128 {
+    a.checked_add(b)
+        .unwrap_or_else(|| panic!("contribution amount overflow"))
+}
+
 /// Default platform fee in basis points (50 = 0.5%). Admin can override
 /// via [`set_fee`]. Set to 0 to disable the fee mechanism entirely.
 const DEFAULT_PLATFORM_FEE_BPS: i128 = 50;
@@ -829,11 +838,7 @@ impl StellarGoalVaultContract {
         if env.ledger().timestamp() >= campaign.deadline {
             panic!("campaign deadline reached");
         }
-        let new_pledged = match campaign.pledged_amount.checked_add(amount) {
-            Some(sum) => sum,
-            None => panic!("campaign funding cap exceeded"),
-        };
-        if new_pledged > campaign.target_amount {
+        if checked_amount_add(campaign.pledged_amount, amount) > campaign.target_amount {
             panic!("campaign funding cap exceeded");
         }
         if !campaign.accepted_tokens.iter().any(|t| t == token) {
@@ -846,16 +851,17 @@ impl StellarGoalVaultContract {
         refresh_persistent_ttl(&env, &cap_key);
         let cap: i128 = env.storage().persistent().get(&cap_key).unwrap_or(0);
         if cap > 0 {
-            let mut already: i128 = 0;
-            for t in campaign.accepted_tokens.iter() {
-                let key = DataKey::Contribution(campaign_id, contributor.clone(), t);
-                refresh_persistent_ttl(&env, &key);
-                let prev_c: i128 = env.storage().persistent().get(&key).unwrap_or(0);
-                already = already
-                    .checked_add(prev_c)
-                    .unwrap_or_else(|| panic!("per-contributor cap exceeded"));
-            }
-            if already.checked_add(amount).is_none_or(|sum| sum > cap) {
+            let already: i128 = campaign
+                .accepted_tokens
+                .iter()
+                .map(|t| {
+                    env.storage()
+                        .persistent()
+                        .get(&DataKey::Contribution(campaign_id, contributor.clone(), t))
+                        .unwrap_or(0)
+                })
+                .sum();
+            if checked_amount_add(already, amount) > cap {
                 panic!("per-contributor cap exceeded");
             }
         }
@@ -865,7 +871,7 @@ impl StellarGoalVaultContract {
         token_client.transfer(&contributor, &contract_address, &amount);
 
         // Update campaign pledged amount (valuation)
-        campaign.pledged_amount = new_pledged;
+        campaign.pledged_amount = checked_amount_add(campaign.pledged_amount, amount);
 
         // Only increment contributor_count on first-time pledge
         let has_contributed_key = DataKey::HasContributed(campaign_id, contributor.clone());
@@ -901,12 +907,8 @@ impl StellarGoalVaultContract {
 
         let balance_key = DataKey::CampaignTokenBalance(campaign_id, token.clone());
         let current_balance: i128 = env.storage().persistent().get(&balance_key).unwrap_or(0);
-        let new_balance = current_balance
-            .checked_add(amount)
-            .unwrap_or_else(|| panic!("arithmetic overflow"));
-        env.storage()
-            .persistent()
-            .set(&balance_key, &new_balance);
+        let new_balance = checked_amount_add(current_balance, amount);
+        env.storage().persistent().set(&balance_key, &new_balance);
 
         let contribution_key =
             DataKey::Contribution(campaign_id, contributor.clone(), token.clone());
@@ -915,9 +917,7 @@ impl StellarGoalVaultContract {
             .persistent()
             .get(&contribution_key)
             .unwrap_or(0);
-        let new_contribution = current_contribution
-            .checked_add(amount)
-            .unwrap_or_else(|| panic!("arithmetic overflow"));
+        let new_contribution = checked_amount_add(current_contribution, amount);
         env.storage()
             .persistent()
             .set(&contribution_key, &new_contribution);
