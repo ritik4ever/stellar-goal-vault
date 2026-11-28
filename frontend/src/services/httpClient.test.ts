@@ -1,5 +1,6 @@
 import { AxiosHeaders } from 'axios';
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import type { AxiosRequestConfig } from 'axios';
+import { describe, expect, it } from 'vitest';
 
 import { REQUEST_ID_HEADER, apiClient, apiRequest } from './httpClient';
 
@@ -68,7 +69,7 @@ describe('apiClient request correlation', () => {
   describe('failure-path coverage', () => {
     it('handles network timeout errors', async () => {
       const timeoutError = new Error('Network timeout');
-      (timeoutError as any).code = 'ECONNABORTED';
+      (timeoutError as NodeJS.ErrnoException).code = 'ECONNABORTED';
 
       await expect(
         apiRequest({
@@ -93,7 +94,7 @@ describe('apiClient request correlation', () => {
               status: 403,
               statusText: 'Forbidden',
               headers: {},
-              config: {} as any,
+              config: {} as unknown as AxiosRequestConfig,
             };
           },
         }),
@@ -112,7 +113,7 @@ describe('apiClient request correlation', () => {
             status: 200,
             statusText: 'OK',
             headers: {},
-            config: {} as any,
+            config: {} as unknown as AxiosRequestConfig,
           };
         },
       });
@@ -165,10 +166,10 @@ describe('apiClient request correlation', () => {
             status: 200,
             statusText: 'OK',
             headers: {},
-            config: {} as any,
+            config: {} as unknown as AxiosRequestConfig,
           }),
         });
-      } catch (error: any) {
+      } catch (error: unknown) {
         // Expect an error due to missing URL or invalid config
         expect(error).toBeDefined();
       }

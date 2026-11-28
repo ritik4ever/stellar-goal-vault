@@ -16,6 +16,7 @@ import {
   BASE_FEE,
   Address,
   nativeToScVal,
+  scValToNative,
 } from '@stellar/stellar-sdk';
 
 export const CONTRACT_ID = process.env.NEXT_PUBLIC_CONTRACT_ID || '';
@@ -118,7 +119,7 @@ export class GoalVaultContract {
       throw new Error('No result returned from get_campaign_count');
     }
 
-    return BigInt(result.u64().toString());
+    return BigInt(scValToNative(result) as bigint);
   }
 
   /**
@@ -191,7 +192,7 @@ export class GoalVaultContract {
       throw new Error('No result returned from get_contribution');
     }
 
-    return BigInt(result.i128().toString());
+    return BigInt(scValToNative(result) as bigint);
   }
 
   /**
@@ -230,7 +231,7 @@ export class GoalVaultContract {
       throw new Error('No result returned from get_campaign_token_balance');
     }
 
-    return BigInt(result.i128().toString());
+    return BigInt(scValToNative(result) as bigint);
   }
 
   /**
@@ -264,7 +265,7 @@ export class GoalVaultContract {
       throw new Error('No result returned from get_contributor_count');
     }
 
-    return Number(result.u32());
+    return Number(scValToNative(result));
   }
 
   /**
@@ -293,7 +294,7 @@ export class GoalVaultContract {
       throw new Error('No result returned from get_next_campaign_id');
     }
 
-    return BigInt(result.u64().toString());
+    return BigInt(scValToNative(result) as bigint);
   }
 
   /**
@@ -322,7 +323,7 @@ export class GoalVaultContract {
       throw new Error('No result returned from get_version');
     }
 
-    return result.str().toString();
+    return String(scValToNative(result));
   }
 }
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { config } from '../config';
 import type { CampaignStatus, CampaignSortField, SortOrder } from '../services/campaignStore';
 import { httpsOnlyUrlSchema } from './urlSafety';
+import { isValidStellarPublicKey } from './stellarAddress';
 
 extendZodWithOpenApi(z);
 
@@ -23,36 +24,42 @@ export const TX_HASH_REGEX = /^[A-Fa-f0-9]{64}$/;
 export const imageUrlSchema = z
   .string()
   .trim()
-  .refine(
-    (value) => {
-      if (value.startsWith('data:')) {
-        // Validate base64 data URL
-        const dataUrlMatch = value.match(/^data:image\/(jpeg|png);base64,(.+)$/);
-        if (!dataUrlMatch) {
-          return false;
-        }
-
-        // Estimate decoded size (base64 adds ~33% overhead)
-        // A base64 string of length N encodes roughly N * 0.75 bytes
-        const base64Data = dataUrlMatch[2];
-        const estimatedBytes = (base64Data.length * 3) / 4;
-        const maxBytes = 2 * 1024 * 1024; // 2MB
-
-        return estimatedBytes <= maxBytes;
+  .superRefine((value, ctx) => {
+    if (value.startsWith('data:')) {
+      // Validate base64 data URL
+      const dataUrlMatch = value.match(/^data:image\/(jpeg|png);base64,(.+)$/);
+      if (!dataUrlMatch) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Image must be a valid HTTPS URL or a base64 data URL (JPG/PNG, max 2MB)',
+        });
+        return;
       }
 
-      // For HTTPS URLs, delegate to httpsOnlyUrlSchema
-      try {
-        httpsOnlyUrlSchema.parse(value);
-        return true;
-      } catch {
-        return false;
+      // Estimate decoded size (base64 adds ~33% overhead)
+      // A base64 string of length N encodes roughly N * 0.75 bytes
+      const base64Data = dataUrlMatch[2];
+      const estimatedBytes = (base64Data.length * 3) / 4;
+      const maxBytes = 2 * 1024 * 1024; // 2MB
+
+      if (estimatedBytes > maxBytes) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Image must be a valid HTTPS URL or a base64 data URL (JPG/PNG, max 2MB)',
+        });
       }
-    },
-    {
-      message: 'Image must be a valid HTTPS URL or a base64 data URL (JPG/PNG, max 2MB)',
-    },
-  );
+      return;
+    }
+
+    // For HTTPS URLs, delegate to httpsOnlyUrlSchema and forward its specific
+    // failure reason (bad protocol, userinfo, private/loopback host, ...).
+    const result = httpsOnlyUrlSchema.safeParse(value);
+    if (!result.success) {
+      for (const issue of result.error.issues) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: issue.message });
+      }
+    }
+  });
 
 export const campaignIdSchema = z
   .string()
@@ -65,7 +72,8 @@ export const stellarAccountIdSchema = z
   .regex(
     STELLAR_ACCOUNT_REGEX,
     'Must be a valid Stellar account ID (starts with G and is exactly 56 characters).',
-  );
+  )
+  .refine(isValidStellarPublicKey, 'creator must be a valid Stellar public key');
 
 export const assetCodeSchema = z
   .string()

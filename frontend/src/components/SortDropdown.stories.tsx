@@ -30,7 +30,7 @@ export const Disabled: Story = {
 };
 
 export const Interactive: Story = {
-  render: (args: any) => {
+  render: (args) => {
     const [value, setValue] = useState<SortOption>('createdAt');
     return <SortDropdown {...args} value={value} onChange={setValue} />;
   },

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import request from 'supertest';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Express } from 'express';
 
@@ -47,18 +47,6 @@ const HEALTH_FIELDS = {
   uptimeSeconds: 'number',
   database: 'object',
   indexer: 'object',
-} as const;
-
-/** Keys of the nested `indexer` object on GET /api/health (issue #1024). */
-const INDEXER_HEALTH_FIELDS = {
-  lastSuccessfulPollTime: 'number_or_null',
-  lastKnownLedger: 'number',
-  isHealthy: 'boolean',
-  consecutiveFailures: 'number',
-  lagMs: 'number_or_null',
-  freshness: 'string',
-  staleLagMs: 'number',
-  freshLagMs: 'number',
 } as const;
 
 /** Fields on the `http_request` log line (success and failure alike). */
@@ -139,6 +127,23 @@ beforeAll(async () => {
 
 afterAll(() => {
   fs.rmSync(TEST_DB_PATH, { force: true });
+});
+
+beforeEach(async () => {
+  // /api/health degrades when the indexer is not running; keep the success-path
+  // contract test focused on the payload by reporting a fresh indexer. Re-apply
+  // the spy per test because afterEach restores all mocks.
+  const indexer = await import('./services/eventIndexer');
+  vi.spyOn(indexer, 'getIndexerStatus').mockReturnValue({
+    running: true,
+    lastLedger: 100,
+    lastSyncedAt: new Date().toISOString(),
+    cursor: '100',
+    isHealthy: true,
+    freshness: 'fresh',
+    lagMs: 0,
+    consecutiveErrors: 0,
+  });
 });
 
 afterEach(() => {
@@ -223,7 +228,7 @@ describe('observability contract: failure path', () => {
       .find((payload) => payload?.event === 'request_error' && payload.requestId === requestId);
     expect(errorPayload, 'no request_error log emitted for failing request').toBeDefined();
     assertContract('request_error log', errorPayload, REQUEST_ERROR_LOG_FIELDS);
-    assertContract('request_error log err', (errorPayload as any).err, ERROR_LOG_ERR_FIELDS);
+    assertContract('request_error log err', errorPayload?.err, ERROR_LOG_ERR_FIELDS);
     expect(errorPayload).toMatchObject({
       event: 'request_error',
       requestId,

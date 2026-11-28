@@ -31,9 +31,9 @@ let initCampaignStore: (typeof import('./services/campaignStore'))['initCampaign
 let getDb: (typeof import('./services/db'))['getDb'];
 let invalidateCampaignCache: (typeof import('./services/campaignCache'))['invalidateCampaignCache'];
 
-const CREATOR = `G${'A'.repeat(55)}`;
-const CONTRIBUTOR_A = `G${'B'.repeat(55)}`;
-const CONTRIBUTOR_B = `G${'C'.repeat(55)}`;
+const CREATOR = `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`;
+const CONTRIBUTOR_A = `GBBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEFZSP`;
+const CONTRIBUTOR_B = `GBBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGWKN`;
 
 function nowInSeconds(): number {
   return Math.floor(Date.now() / 1000);

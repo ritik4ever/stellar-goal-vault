@@ -59,7 +59,9 @@ function drawCard(ctx: CanvasRenderingContext2D, campaign: Campaign, brandLogoUr
       ctx.clip();
       ctx.drawImage(img, w - 84, 36, 48, 48);
       ctx.restore();
-    } catch {}
+    } catch {
+      // The brand mark is decorative: render the card without it on failure.
+    }
   }
 
   ctx.font = '700 52px "Outfit", system-ui, sans-serif';

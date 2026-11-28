@@ -1,5 +1,5 @@
 import { getDb, initDb } from './db';
-import { getCampaignHistory, recordEvent, BlockchainMetadata } from './eventHistory';
+import { recordEvent, BlockchainMetadata } from './eventHistory';
 import { createNotification } from './notificationService';
 import { dispatchWebhook } from './webhookService';
 import { redactReference } from './indexerBackfill';
@@ -76,9 +76,11 @@ function runCampaignTransaction<T>(
   }
 }
 
+type StatementParam = string | number | bigint | null;
+
 interface Statement {
-  get(...params: any[]): any;
-  run(...params: any[]): { changes: number };
+  get(...params: StatementParam[]): unknown;
+  run(...params: StatementParam[]): { changes: number };
 }
 
 let getCampaignPledgedAmountStmt: Statement | undefined;
@@ -502,23 +504,6 @@ export function initCampaignStore(): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_pledges_transaction_hash ON pledges(transaction_hash);');
 }
 
-function checkContributorLimit(
-  campaign: CampaignRecord,
-  contributor: string,
-  amount: number,
-): void {
-  if (campaign.maxPerContributor !== undefined && campaign.maxPerContributor > 0) {
-    const existingPledged = getContributorPledgedTotal(campaign.id, contributor);
-    if (existingPledged + amount > campaign.maxPerContributor) {
-      throw toServiceError(
-        'Pledge exceeds maximum allowed per contributor.',
-        400,
-        'MAX_PER_CONTRIBUTOR_EXCEEDED',
-      );
-    }
-  }
-}
-
 function normalizePledgeAmount(amount: number): number {
   if (!Number.isFinite(amount) || amount <= 0) {
     throw toServiceError('Pledge amount must be a finite positive number.', 400, 'INVALID_AMOUNT');
@@ -554,7 +539,10 @@ export function calculateProgress(
     campaign.claimedAt === undefined &&
     deadlineReached &&
     campaign.pledgedAmount < campaign.targetAmount;
-  const canPledge = campaign.claimedAt === undefined && !deadlineReached;
+  const canPledge =
+    campaign.claimedAt === undefined &&
+    !deadlineReached &&
+    campaign.pledgedAmount < campaign.targetAmount;
 
   let status: CampaignStatus = 'open';
   if (campaign.claimedAt !== undefined) {
@@ -577,7 +565,12 @@ export function calculateProgress(
   };
 }
 
-export type CampaignSortField = 'createdAt' | 'deadline' | 'pledgedAmount' | 'targetAmount' | 'percentFunded';
+export type CampaignSortField =
+  | 'createdAt'
+  | 'deadline'
+  | 'pledgedAmount'
+  | 'targetAmount'
+  | 'percentFunded';
 export type SortOrder = 'asc' | 'desc';
 
 export interface ListCampaignsOptions {
@@ -1167,7 +1160,10 @@ export function addPledge(campaignId: string, input: PledgeInput): CampaignRecor
 
       // Re-check contributor limit within transaction to prevent race conditions
       const existingPledged = getContributorPledgedTotal(campaignId, input.contributor);
-      if (currentCampaign.maxPerContributor !== undefined && currentCampaign.maxPerContributor > 0) {
+      if (
+        currentCampaign.maxPerContributor !== undefined &&
+        currentCampaign.maxPerContributor > 0
+      ) {
         if (existingPledged + roundedAmount > currentCampaign.maxPerContributor) {
           throw toServiceError(
             'Pledge exceeds maximum allowed per contributor.',
@@ -1228,8 +1224,13 @@ export function addPledge(campaignId: string, input: PledgeInput): CampaignRecor
       tx.recordWrite('campaign_events_insert');
 
       // Check if contributor has reached their limit and record event
-      if (currentCampaign.maxPerContributor !== undefined && currentCampaign.maxPerContributor > 0) {
-        const newContributorTotal = round(getContributorPledgedTotal(campaignId, input.contributor));
+      if (
+        currentCampaign.maxPerContributor !== undefined &&
+        currentCampaign.maxPerContributor > 0
+      ) {
+        const newContributorTotal = round(
+          getContributorPledgedTotal(campaignId, input.contributor),
+        );
         if (newContributorTotal >= currentCampaign.maxPerContributor) {
           recordEvent(
             campaignId,

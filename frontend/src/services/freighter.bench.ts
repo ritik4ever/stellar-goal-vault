@@ -1,5 +1,5 @@
 import { describe, bench } from 'vitest';
-import { rpc, TransactionBuilder, Networks, Address, xdr } from '@stellar/stellar-sdk';
+import { rpc, TransactionBuilder, Networks } from '@stellar/stellar-sdk';
 
 describe('Transaction Preparation Benchmark', () => {
   const transaction = new TransactionBuilder(
@@ -19,6 +19,11 @@ describe('Transaction Preparation Benchmark', () => {
 
   bench('rpc.assembleTransaction (Optimized / Local)', async () => {
     // Local assembly using existing simulation results
-    rpc.assembleTransaction(transaction, mockSimulation as any).build();
+    rpc
+      .assembleTransaction(
+        transaction,
+        mockSimulation as unknown as Parameters<typeof rpc.assembleTransaction>[1],
+      )
+      .build();
   });
 });

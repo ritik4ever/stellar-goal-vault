@@ -84,7 +84,7 @@ import {
   parseHealthPaginationQuery,
 } from './validation/schemas';
 import { generateOpenApiDocument } from './openapi';
-import { logError, logInfo, logger, summarizeSecretConfig } from './logger';
+import { logError, logInfo, summarizeSecretConfig } from './logger';
 import {
   buildCampaignCacheKey,
   getCampaignCacheEntry,

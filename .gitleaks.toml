@@ -1,4 +1,4 @@
-[allowlist]
+[[allowlists]]
     description = "Allowlisted files and patterns"
     paths = [
         # Documentation examples
@@ -7,6 +7,7 @@
         "RUNBOOK.md",
         "SECURITY.md",
         "ARCHITECTURE_DIAGRAMS.md",
+        "DEPLOYMENT.md",
         # Test files often contain dummy keys
         "backend/src/tests/.*",
         "frontend/src/tests/.*",
@@ -26,7 +27,6 @@
         '''sha512-[a-zA-Z0-9+/=]+''',
     ]
 
-[rules]
     [[rules]]
         description = "Stellar Secret Key"
         id = "stellar-secret-key"
@@ -36,5 +36,7 @@
     [[rules]]
         description = "Generic API Key"
         id = "generic-api-key"
-        regex = '''(?i)(api_key|apikey|secret|password|private_key|token)[-|_|=|\s|:]{1,4}[a-z0-9]{16,128}'''
+        # Require an assignment separator so Rust paths such as
+        # `token::StellarAssetClient` are not mistaken for credentials.
+        regex = '''(?i)\b(api_key|apikey|secret|password|private_key|token)\b\s*[:=]\s*["']?[a-z0-9_\-]{16,128}'''
         keywords = ["api", "key", "secret", "password", "token"]

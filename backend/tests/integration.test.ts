@@ -42,7 +42,7 @@ const TEST_DB_PATH = path.join(
 );
 
 process.env.DB_PATH = TEST_DB_PATH;
-process.env.CONTRACT_ID = 'mock-contract';
+process.env.CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 process.env.NODE_ENV = 'test';
 
 let app: Express;
@@ -208,7 +208,13 @@ describe('Large-dataset regression coverage for campaign detail loading', () => 
        VALUES (?, ?, ?, ?, ?)`,
     );
     for (let i = 0; i < pledgeCount; i++) {
-      insertPledge.run(campaignId, `G${'D'.repeat(55)}`, 10, 'XLM', FIXTURE_EPOCH_SECONDS + i);
+      insertPledge.run(
+        campaignId,
+        `GBCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIZCA`,
+        10,
+        'XLM',
+        FIXTURE_EPOCH_SECONDS + i,
+      );
     }
     db.prepare(`UPDATE campaigns SET pledged_amount = ? WHERE id = ?`).run(
       pledgeCount * 10,

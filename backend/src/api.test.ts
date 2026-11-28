@@ -15,23 +15,26 @@ import { app } from './index';
 import { createCampaign, initCampaignStore } from './services/campaignStore';
 import { getDb } from './services/db';
 import { clearIdempotencyCache } from './services/idempotencyCache';
+import { invalidateCampaignCache } from './services/campaignCache';
 
 // Deterministic baseline timestamp for integration testing.
 // Using a fixed epoch timestamp eliminates wall-clock drift, timezone dependencies,
 // and test flakes across execution environments.
 // 1_700_000_000_000 ms corresponds to 2023-11-14T22:13:20.000Z (1_700_000_000 s).
 const BASE_MOCK_TIME_MS = 1_700_000_000_000;
-const BASE_MOCK_TIME_SEC = Math.floor(BASE_MOCK_TIME_MS / 1000);
 
 let currentMockTimeMs = BASE_MOCK_TIME_MS;
 let dateNowSpy: ReturnType<typeof vi.spyOn> | undefined;
 
-function setMockTimeMs(timeMs: number): void {
+async function setMockTimeMs(timeMs: number): Promise<void> {
   currentMockTimeMs = timeMs;
+  // Response caches are TTL-based only, so time travel must clear them.
+  await invalidateCampaignCache();
 }
 
-function advanceMockTimeSeconds(seconds: number): void {
+async function advanceMockTimeSeconds(seconds: number): Promise<void> {
   currentMockTimeMs += seconds * 1000;
+  await invalidateCampaignCache();
 }
 
 function nowInMockSeconds(): number {
@@ -54,7 +57,7 @@ vi.mock('./services/sorobanRpc', () => ({
 
 const TEST_DB_PATH = path.join('/tmp', `stellar-goal-vault-api-${process.pid}.db`);
 process.env.DB_PATH = TEST_DB_PATH;
-process.env.CONTRACT_ID = 'mock-contract';
+process.env.CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 let server: Server;
 let baseUrl: string;
@@ -98,8 +101,8 @@ beforeEach(() => {
   db.prepare(`DELETE FROM campaigns`).run();
 });
 
-const CREATOR = `G${'A'.repeat(55)}`;
-const CONTRIBUTOR = `G${'B'.repeat(55)}`;
+const CREATOR = `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`;
+const CONTRIBUTOR = `GBBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEFZSP`;
 
 /**
  * Extra headers are forwarded. Tests that pass an `Idempotency-Key` here relied
@@ -189,7 +192,7 @@ describe('Campaign Lifecycle API', () => {
     expect(earlyClaimRes.data.error.code).toBe('INVALID_CAMPAIGN_STATE');
 
     // Advance mocked time past the deadline to allow claim without DB mutation
-    advanceMockTimeSeconds(3601);
+    await advanceMockTimeSeconds(3601);
 
     // 3. Claim
     const claimRes = await post(`/api/campaigns/${campaignId}/claim`, {
@@ -202,7 +205,7 @@ describe('Campaign Lifecycle API', () => {
 
     // Verify no duplicate claim event in history
     const historyRes = await get(`/api/campaigns/${campaignId}/history`);
-    const claimEvents = historyRes.data.events?.filter(
+    const claimEvents = historyRes.data.data?.filter(
       (e: { eventType: string }) => e.eventType === 'claimed',
     );
     expect(claimEvents?.length).toBe(1);
@@ -219,7 +222,7 @@ describe('Campaign Lifecycle API', () => {
 
     // Verify claim event still not duplicated
     const historyRes2 = await get(`/api/campaigns/${campaignId}/history`);
-    const claimEvents2 = historyRes2.data.events?.filter(
+    const claimEvents2 = historyRes2.data.data?.filter(
       (e: { eventType: string }) => e.eventType === 'claimed',
     );
     expect(claimEvents2?.length).toBe(1);
@@ -600,7 +603,7 @@ describe('Campaign maxPerContributor Field', () => {
 
   it('keeps a campaign open at the exact deadline and fails it 1ms later', async () => {
     const fixedNow = BASE_MOCK_TIME_MS;
-    setMockTimeMs(fixedNow);
+    await setMockTimeMs(fixedNow);
 
     const campaign = createCampaign({
       creator: CREATOR,
@@ -627,7 +630,7 @@ describe('Campaign maxPerContributor Field', () => {
     );
     expect(secondListedCampaign?.progress.status).toBe('open');
 
-    setMockTimeMs(fixedNow + 1);
+    await setMockTimeMs(fixedNow + 1);
 
     const oneMillisecondLater = await get('/api/campaigns?page=1&limit=10');
     expect(oneMillisecondLater.status).toBe(200);
@@ -814,8 +817,8 @@ describe('GET /api/stats', () => {
 });
 
 describe('POST /api/campaigns/:id/pledges with Idempotency-Key', () => {
-  const CONTRIBUTOR_C = `G${'D'.repeat(55)}`;
-  const CONTRIBUTOR_D = `G${'E'.repeat(55)}`;
+  const CONTRIBUTOR_C = `GBCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIZCA`;
+  const CONTRIBUTOR_D = `GBCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCULW2C`;
 
   async function createTestCampaign() {
     const createRes = await post('/api/campaigns', {
@@ -1067,7 +1070,7 @@ describe('Campaign Deadline and Lifecycle Time Invariance', () => {
     const campaignId = createRes.data.data.id;
 
     // 1 hour later (before deadline, unreached goal)
-    advanceMockTimeSeconds(3600);
+    await advanceMockTimeSeconds(3600);
     let detailRes = await get(`/api/campaigns/${campaignId}`);
     expect(detailRes.status).toBe(200);
     expect(detailRes.data.data.progress.status).toBe('open');
@@ -1095,7 +1098,7 @@ describe('Campaign Deadline and Lifecycle Time Invariance', () => {
     expect(earlyClaim.data.error.code).toBe('INVALID_CAMPAIGN_STATE');
 
     // Advance time to 1 second past deadline (7201 total from start)
-    advanceMockTimeSeconds(3601);
+    await advanceMockTimeSeconds(3601);
     detailRes = await get(`/api/campaigns/${campaignId}`);
     expect(detailRes.data.data.progress.canClaim).toBe(true);
 
@@ -1197,7 +1200,7 @@ describe('Campaign Deadline and Lifecycle Time Invariance', () => {
     expect(openList.data.data.some((c: { id: string }) => c.id === idB)).toBe(true);
 
     // Advance time past Campaign A's deadline (advance 1001s)
-    advanceMockTimeSeconds(1001);
+    await advanceMockTimeSeconds(1001);
 
     // Campaign A is now failed; Campaign B is still open
     openList = await get('/api/campaigns?status=open');

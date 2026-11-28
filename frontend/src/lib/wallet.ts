@@ -14,6 +14,21 @@ import { classifyCause, createSigningError, toSigningError } from './signingErro
 
 export type WalletType = 'freighter' | 'rabet' | 'xbull' | 'lobstr';
 
+interface RabetApi {
+  connect: () => Promise<{ publicKey?: string; error?: string }>;
+  sign: (xdr: string, networkPassphrase: string) => Promise<{ xdr: string; error?: string }>;
+  disconnect?: () => Promise<void>;
+}
+
+interface WalletWindow extends Window {
+  rabet?: RabetApi;
+  xBullSDK?: unknown;
+  xBullWalletConnect?: unknown;
+  lobstrSignerExtensionApi?: { isConnected?: () => Promise<boolean> };
+}
+
+const walletWindow = window as unknown as WalletWindow;
+
 export interface WalletInfo {
   id: WalletType;
   name: string;
@@ -225,7 +240,7 @@ class FreighterAdapter implements WalletAdapter {
 // Rabet Adapter
 class RabetAdapter implements WalletAdapter {
   async connect(expectedNetworkPassphrase: string): Promise<WalletConnection> {
-    const rabet = (window as any).rabet;
+    const rabet = walletWindow.rabet;
     if (!rabet) {
       throw createSigningError('RABET_UNAVAILABLE', {
         signingErrorClass: 'WALLET_UNAVAILABLE',
@@ -237,6 +252,12 @@ class RabetAdapter implements WalletAdapter {
       const result = await rabet.connect();
       if (result.error) {
         throw new Error(result.error);
+      }
+      if (!result.publicKey) {
+        throw createSigningError('RABET_NO_PUBLIC_KEY', {
+          signingErrorClass: 'WALLET_UNAVAILABLE',
+          message: 'Rabet did not return a public key. Reconnect the extension and try again.',
+        });
       }
 
       // Rabet doesn't provide network details, we'll need to trust the user
@@ -254,8 +275,8 @@ class RabetAdapter implements WalletAdapter {
     }
   }
 
-  async sign(xdr: string, networkPassphrase: string, publicKey: string): Promise<string> {
-    const rabet = (window as any).rabet;
+  async sign(xdr: string, networkPassphrase: string, _publicKey: string): Promise<string> {
+    const rabet = walletWindow.rabet;
     if (!rabet) {
       throw createSigningError('RABET_UNAVAILABLE', {
         signingErrorClass: 'WALLET_UNAVAILABLE',
@@ -275,7 +296,7 @@ class RabetAdapter implements WalletAdapter {
   }
 
   async disconnect(): Promise<void> {
-    const rabet = (window as any).rabet;
+    const rabet = walletWindow.rabet;
     if (rabet && typeof rabet.disconnect === 'function') {
       await rabet.disconnect();
     }
@@ -364,7 +385,7 @@ class LobstrAdapter implements WalletAdapter {
     }
   }
 
-  async sign(xdr: string, networkPassphrase: string, publicKey: string): Promise<string> {
+  async sign(xdr: string, _networkPassphrase: string, _publicKey: string): Promise<string> {
     try {
       return await lobstrSignTransaction(xdr);
     } catch (error) {
@@ -403,7 +424,7 @@ async function detectWallets(): Promise<WalletInfo[]> {
   }
 
   // Detect Rabet
-  const rabetDetected = typeof (window as any).rabet !== 'undefined';
+  const rabetDetected = typeof walletWindow.rabet !== 'undefined';
   results.push({
     ...WALLET_INFO.rabet,
     detected: rabetDetected,
@@ -411,8 +432,8 @@ async function detectWallets(): Promise<WalletInfo[]> {
 
   // Detect xBull (check for window.xBullSDK or extension detection)
   const xbullDetected =
-    typeof (window as any).xBullSDK !== 'undefined' ||
-    typeof (window as any).xBullWalletConnect !== 'undefined';
+    typeof walletWindow.xBullSDK !== 'undefined' ||
+    typeof walletWindow.xBullWalletConnect !== 'undefined';
   results.push({
     ...WALLET_INFO.xbull,
     detected: xbullDetected,
@@ -420,8 +441,7 @@ async function detectWallets(): Promise<WalletInfo[]> {
 
   // Detect LOBSTR
   try {
-    const lobstrDetected =
-      (await (window as any).lobstrSignerExtensionApi?.isConnected?.()) || false;
+    const lobstrDetected = (await walletWindow.lobstrSignerExtensionApi?.isConnected?.()) || false;
     results.push({
       ...WALLET_INFO.lobstr,
       detected: lobstrDetected,

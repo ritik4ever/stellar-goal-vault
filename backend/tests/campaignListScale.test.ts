@@ -30,7 +30,7 @@ const TEST_DB_PATH = path.join(
   `stellar-goal-vault-list-scale-${process.pid}-${Date.now()}.db`,
 );
 process.env.DB_PATH = TEST_DB_PATH;
-process.env.CONTRACT_ID = 'mock-contract';
+process.env.CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 process.env.NODE_ENV = 'test';
 
 const CAMPAIGN_COUNT = 750;

@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -27,7 +28,7 @@ const mockCampaigns: Campaign[] = [
   },
 ];
 
-function renderTable(props: any = {}) {
+function renderTable(props: Partial<ComponentProps<typeof CampaignsTable>> = {}) {
   return render(
     <MemoryRouter>
       <CampaignsTable

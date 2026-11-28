@@ -11,7 +11,6 @@ import {
   LeaderboardEntry,
   NotificationItem,
   OpenIssue,
-  Pledge,
   ReconcilePledgePayload,
   SorobanRefundMetadata,
 } from '../types/campaign';
@@ -308,6 +307,18 @@ function buildBadges(profile: {
   return badges;
 }
 
+interface ContributorPledgeRecord {
+  campaignId: string;
+  campaignName?: string;
+  claimedAt?: number;
+  pledgedAmount: number;
+  targetAmount: number;
+  assetCode?: string;
+  amount: number;
+  refundedAt?: number;
+  createdAt: number;
+}
+
 export async function getContributorProfile(address: string): Promise<ContributorProfile> {
   const leaderboard = await getLeaderboard(100);
   const entry = leaderboard.find((e) => e.contributor === address);
@@ -319,13 +330,13 @@ export async function getContributorProfile(address: string): Promise<Contributo
   let refundedAmount = 0;
 
   try {
-    const { data: pledges } = await apiRequest<{ data: any[] }>({
+    const { data: pledges } = await apiRequest<{ data: ContributorPledgeRecord[] }>({
       url: `/contributors/${address}/pledges`,
       method: 'GET',
       params: { limit: 1000 },
     });
 
-    const pledgesByCampaign = new Map<string, any[]>();
+    const pledgesByCampaign = new Map<string, ContributorPledgeRecord[]>();
     for (const pledge of pledges) {
       if (!pledgesByCampaign.has(pledge.campaignId)) {
         pledgesByCampaign.set(pledge.campaignId, []);
@@ -355,7 +366,7 @@ export async function getContributorProfile(address: string): Promise<Contributo
             campaignId,
             title,
             amount: pledge.amount,
-            assetCode: pledge.assetCode,
+            assetCode: pledge.assetCode ?? assetCode,
             refundedAt: pledge.refundedAt,
           });
         } else {
