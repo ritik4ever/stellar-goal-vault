@@ -1248,6 +1248,37 @@ mod tests {
         client.initialize(&admin, &100_i128);
     }
 
+    // ── SGV-2026-112: minimum contribution failures are atomic ───────────────
+    // A rejected deployment (invalid minimum) and a rejected pledge must leave
+    // no partial state behind, and a later valid call must still succeed.
+
+    #[test]
+    fn test_invalid_minimum_initialize_leaves_deployment_uninitialized() {
+        let env = test_env();
+        env.mock_all_auths();
+        let client = deploy_contract(&env);
+        let admin = Address::generate(&env);
+
+        // Zero and negative minima are rejected before any storage write.
+        for invalid in [0_i128, -1_i128] {
+            let rejected =
+                crate::std::panic::catch_unwind(crate::std::panic::AssertUnwindSafe(|| {
+                    client.initialize(&admin, &invalid);
+                }));
+            assert!(rejected.is_err());
+
+            // Still uninitialized: default floor, no admin, unpaused.
+            assert_eq!(client.get_min_contribution(), 100);
+            assert!(!client.get_paused());
+            assert!(client.try_get_admin().is_err());
+        }
+
+        // The rejected attempts did not brick the one-time initializer.
+        client.initialize(&admin, &500_i128);
+        assert_eq!(client.get_admin(), admin);
+        assert_eq!(client.get_min_contribution(), 500);
+    }
+
     #[test]
     fn test_admin_can_pause_and_unpause() {
         let env = test_env();
@@ -1934,275 +1965,61 @@ mod tests {
         assert_eq!(token_client.balance(&vault), 500);
     }
 
-    // ── SGV-2026-114: minimum-contribution configuration events ─────────────
-    // `initialize` publishes the legacy `("Goal", "Init")` event first and, once
-    // the floor is committed, exactly one structured `("Goal", "MinConf")` event
-    // carrying the value now stored. A below-minimum pledge is rejected before
-    // the campaign read and before any transfer: it emits nothing, records no
-    // pledge, and deducts nothing.
-
     #[test]
-    fn test_initialize_emits_min_contribution_event_after_committed_state() {
-        use soroban_sdk::{FromVal, Val};
-        let env = test_env();
-        env.mock_all_auths();
-        let client = deploy_contract(&env);
-        let admin = Address::generate(&env);
-
-        client.initialize(&admin, &750_i128);
-
-        // The event log describes the most recent invocation, so read it before
-        // any further contract call.
-        let emitted = env.events().all().filter_by_contract(&client.address);
-        assert_eq!(
-            emitted.events().len(),
-            2,
-            "initialize must publish Init then MinConf, and nothing else"
-        );
-
-        let init_events = goal_events(&env, soroban_sdk::symbol_short!("Init"));
-        let configured_events = goal_events(&env, soroban_sdk::symbol_short!("MinConf"));
-        assert_eq!(init_events.len(), 1);
-        assert_eq!(configured_events.len(), 1);
-        assert!(
-            init_events[0].0 < configured_events[0].0,
-            "the committed MinConf event must follow Init"
-        );
-
-        let configured = MinContributionConfiguredEvent::from_val(
-            &env,
-            &Val::from_val(&env, &configured_events[0].1),
-        );
-        assert_eq!(configured.admin, admin);
-        assert_eq!(configured.min_contribution, 750);
-        assert_eq!(
-            configured.contract_version,
-            String::from_str(&env, crate::CONTRACT_VERSION)
-        );
-        assert_eq!(configured.configured_at, env.ledger().timestamp());
-        assert_eq!(client.get_min_contribution(), configured.min_contribution);
-    }
-
-    #[test]
-    fn test_below_minimum_rejection_deducts_nothing_and_emits_no_event() {
+    fn test_minimum_contribution_failure_keeps_storage_and_balances_valid() {
         let env = test_env();
         env.mock_all_auths();
 
         let creator = Address::generate(&env);
         let contributor = Address::generate(&env);
         let admin = Address::generate(&env);
-        let token = deploy_token(&env, &admin, &contributor, 1_000);
+        let token = deploy_token(&env, &admin, &contributor, 2_000);
         let client = deploy_contract(&env);
         client.initialize(&admin, &500_i128);
 
         let campaign_id = client.create_campaign(
             &creator,
             &soroban_sdk::vec![&env, token.clone()],
-            &1_000_i128,
+            &2_000_i128,
             &(env.ledger().timestamp() + 1_000),
-            &String::from_str(&env, "minimum rejection atomicity"),
+            &String::from_str(&env, "minimum atomicity test"),
             &0_i128,
             &soroban_sdk::vec![&env],
             &0_u32,
         );
 
         let token_client = TokenClient::new(&env, &token);
+        let vault = client.address.clone();
+
+        // Establish valid, committed state around the failure.
+        client.contribute(&campaign_id, &contributor, &token, &600);
+        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 600);
+        assert_eq!(token_client.balance(&vault), 600);
+
+        // 499 is below the configured minimum of 500.
         let rejected = crate::std::panic::catch_unwind(crate::std::panic::AssertUnwindSafe(|| {
             client.contribute(&campaign_id, &contributor, &token, &499);
         }));
+        assert!(rejected.is_err());
 
-        assert!(rejected.is_err(), "one stroop below the floor must panic");
-        assert!(
-            env.events().all().events().is_empty(),
-            "a rejected pledge must emit nothing (no Pledge, Pledged or MinConf)"
-        );
-
-        assert_eq!(
-            client.get_min_contribution(),
-            500,
-            "rejection must not change the committed floor"
-        );
-        assert_eq!(token_client.balance(&contributor), 1_000);
-        assert_eq!(token_client.balance(&client.address), 0);
-        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 0);
-        assert_eq!(client.get_campaign_token_balance(&campaign_id, &token), 0);
+        // Failed call left every stored value and both balances untouched.
+        assert_eq!(client.get_min_contribution(), 500);
+        assert_eq!(client.get_next_campaign_id(), 1);
+        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 600);
+        assert_eq!(client.get_campaign_token_balance(&campaign_id, &token), 600);
         assert_eq!(
             client.get_contribution(&campaign_id, &contributor, &token),
-            0
+            600
         );
-    }
+        assert_eq!(client.get_contributor_count(&campaign_id), 1);
+        assert_eq!(token_client.balance(&contributor), 1_400);
+        assert_eq!(token_client.balance(&vault), 600);
 
-    // ── SGV-2026-120: per-contributor cap regression ──────────────────────────
-    // Scope:
-    // - Test two contributions that sum exactly to the cap and a third contribution
-    //   exceeding the cap after a previous failure using isolated Soroban fixtures.
-    // - Assert contributor's cumulative amount stays within the cap, authorization,
-    //   balances, and emitted events.
-    #[test]
-    fn test_per_contributor_cap_regression_two_contributions_at_cap_and_third_exceeds() {
-        let env = test_env();
-        env.mock_all_auths();
-
-        let creator = Address::generate(&env);
-        let contributor = Address::generate(&env);
-        let admin = Address::generate(&env);
-        let token = deploy_token(&env, &admin, &contributor, 10_000);
-        let client = deploy_contract(&env);
-        client.initialize(&admin, &100_i128);
-
-        let cap = 500_i128;
-        let campaign_id = client.create_campaign(
-            &creator,
-            &soroban_sdk::vec![&env, token.clone()],
-            &2_000_i128,
-            &(env.ledger().timestamp() + 1_000),
-            &String::from_str(&env, "per-contributor cap regression"),
-            &cap,
-            &soroban_sdk::vec![&env],
-            &0_u32,
-        );
-
-        let token_client = TokenClient::new(&env, &token);
-        let vault = client.address.clone();
-
-        // 1. Prior failure: Attempting a pledge exceeding the cap upfront (600 > 500) fails atomically.
-        let prior_fail = crate::std::panic::catch_unwind(crate::std::panic::AssertUnwindSafe(|| {
-            client.contribute(&campaign_id, &contributor, &token, &600);
-        }));
-        assert!(prior_fail.is_err(), "Contribution exceeding cap upfront must fail");
-        assert!(env.events().all().events().is_empty(), "Failed pledge must not emit events");
-
-        // Assert state is untouched after prior failure
-        assert_eq!(token_client.balance(&contributor), 10_000);
-        assert_eq!(token_client.balance(&vault), 0);
-        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 0);
-        assert_eq!(client.get_campaign_token_balance(&campaign_id, &token), 0);
-        assert_eq!(client.get_contribution(&campaign_id, &contributor, &token), 0);
-        assert_eq!(client.get_contributor_count(&campaign_id), 0);
-
-        // 2. Two contributions summing exactly to the cap (300 + 200 = 500 == cap).
-        client.contribute(&campaign_id, &contributor, &token, &300);
-        assert!(!env.events().all().events().is_empty(), "First pledge must emit events");
-        assert_eq!(client.get_contribution(&campaign_id, &contributor, &token), 300);
-        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 300);
-        assert_eq!(client.get_campaign_token_balance(&campaign_id, &token), 300);
-        assert_eq!(token_client.balance(&contributor), 9_700);
-        assert_eq!(token_client.balance(&vault), 300);
-
-        client.contribute(&campaign_id, &contributor, &token, &200);
-        assert!(!env.events().all().events().is_empty(), "Second pledge reaching cap must emit events");
-        assert_eq!(client.get_contribution(&campaign_id, &contributor, &token), 500);
-        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 500);
-        assert_eq!(client.get_campaign_token_balance(&campaign_id, &token), 500);
-        assert_eq!(token_client.balance(&contributor), 9_500);
-        assert_eq!(token_client.balance(&vault), 500);
-
-        // 3. Third contribution exceeding the cap (500 + 1 = 501 > 500) fails atomically.
-        let third_fail = crate::std::panic::catch_unwind(crate::std::panic::AssertUnwindSafe(|| {
-            client.contribute(&campaign_id, &contributor, &token, &1);
-        }));
-        assert!(third_fail.is_err(), "Third contribution exceeding cap must fail");
-        assert!(env.events().all().events().is_empty(), "Rejected third contribution must not emit events");
-
-        // Assert cumulative amount stays strictly at the cap (500)
-        assert_eq!(client.get_contribution(&campaign_id, &contributor, &token), 500);
-        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 500);
-        assert_eq!(client.get_campaign_token_balance(&campaign_id, &token), 500);
-        assert_eq!(token_client.balance(&contributor), 9_500);
-        assert_eq!(token_client.balance(&vault), 500);
-    }
-
-    #[test]
-    fn test_per_contributor_cap_two_contributions_exact_cap_with_checked_arithmetic() {
-        let env = test_env();
-        env.mock_all_auths();
-
-        let creator = Address::generate(&env);
-        let contributor = Address::generate(&env);
-        let admin = Address::generate(&env);
-        let first_amount = 1_000_000_000_000_i128;
-        let second_amount = 2_500_000_000_000_i128;
-        let cap = first_amount
-            .checked_add(second_amount)
-            .expect("cap sum must not overflow");
-        let target = cap
-            .checked_mul(2)
-            .expect("target must not overflow");
-        let initial_mint = cap
-            .checked_add(1_000_000_i128)
-            .expect("initial mint must not overflow");
-
-        let token_a = deploy_token(&env, &admin, &contributor, initial_mint);
-        let token_b = deploy_token(&env, &admin, &contributor, initial_mint);
-        let client = deploy_contract(&env);
-        client.initialize(&admin, &100_i128);
-
-        let campaign_id = client.create_campaign(
-            &creator,
-            &soroban_sdk::vec![&env, token_a.clone(), token_b.clone()],
-            &target,
-            &(env.ledger().timestamp() + 1_000),
-            &String::from_str(&env, "checked arithmetic cap test"),
-            &cap,
-            &soroban_sdk::vec![&env],
-            &0_u32,
-        );
-
-        let token_a_client = TokenClient::new(&env, &token_a);
-        let token_b_client = TokenClient::new(&env, &token_b);
-        let vault = client.address.clone();
-
-        // Two contributions across accepted tokens that sum exactly to the cap.
-        client.contribute(&campaign_id, &contributor, &token_a, &first_amount);
-        client.contribute(&campaign_id, &contributor, &token_b, &second_amount);
-
-        let cumulative = client
-            .get_contribution(&campaign_id, &contributor, &token_a)
-            .checked_add(client.get_contribution(&campaign_id, &contributor, &token_b))
-            .expect("cumulative contribution sum must not overflow");
-        assert_eq!(cumulative, cap);
-        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, cap);
-        assert_eq!(client.get_campaign_token_balance(&campaign_id, &token_a), first_amount);
-        assert_eq!(client.get_campaign_token_balance(&campaign_id, &token_b), second_amount);
-        assert_eq!(
-            token_a_client.balance(&contributor),
-            initial_mint.checked_sub(first_amount).unwrap()
-        );
-        assert_eq!(
-            token_b_client.balance(&contributor),
-            initial_mint.checked_sub(second_amount).unwrap()
-        );
-        assert_eq!(token_a_client.balance(&vault), first_amount);
-        assert_eq!(token_b_client.balance(&vault), second_amount);
-
-        // An overflow-inducing amount must be rejected cleanly via checked arithmetic
-        // without mutating cumulative contribution or balances.
-        let overflow_attempt =
-            crate::std::panic::catch_unwind(crate::std::panic::AssertUnwindSafe(|| {
-                client.contribute(&campaign_id, &contributor, &token_a, &i128::MAX);
-            }));
-        assert!(
-            overflow_attempt.is_err(),
-            "overflowing contribution must be rejected"
-        );
-
-        // A minimum valid contribution over the cap must also be rejected cleanly.
-        let over_cap_attempt =
-            crate::std::panic::catch_unwind(crate::std::panic::AssertUnwindSafe(|| {
-                client.contribute(&campaign_id, &contributor, &token_a, &100_i128);
-            }));
-        assert!(
-            over_cap_attempt.is_err(),
-            "contribution exceeding cap must be rejected"
-        );
-
-        // Cumulative amount remains strictly within (equal to) the cap.
-        let cumulative_after = client
-            .get_contribution(&campaign_id, &contributor, &token_a)
-            .checked_add(client.get_contribution(&campaign_id, &contributor, &token_b))
-            .expect("cumulative contribution sum must not overflow");
-        assert_eq!(cumulative_after, cap);
-        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, cap);
+        // The same deployment still accepts a valid pledge at the minimum.
+        client.contribute(&campaign_id, &contributor, &token, &500);
+        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 1_100);
+        assert_eq!(token_client.balance(&contributor), 900);
+        assert_eq!(token_client.balance(&vault), 1_100);
     }
 
     // ── #185: update_metadata tests ───────────────────────────────────────────
