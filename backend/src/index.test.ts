@@ -21,8 +21,8 @@ let calculateProgress: CampaignStoreModule['calculateProgress'];
 let initCampaignStore: CampaignStoreModule['initCampaignStore'];
 let getDb: DbModule['getDb'];
 
-const CREATOR = `G${'A'.repeat(55)}`;
-const CONTRIBUTOR = `G${'B'.repeat(55)}`;
+const CREATOR = `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`;
+const CONTRIBUTOR = `GBBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEFZSP`;
 
 beforeAll(async () => {
   fs.rmSync(TEST_DB_PATH, { force: true });
@@ -331,7 +331,6 @@ describe('Query parameter validation', () => {
       expect(result.data.asset).toEqual(['XLM', 'USDC']);
     }
   });
-
 
   it('supports sortBy and order including percentFunded and remains stable with filters', () => {
     const { fixtures } = buildCampaignList();

@@ -190,19 +190,25 @@ describe('Versioned SQL migrations', () => {
       expect(() => applyPendingMigrations(db, loadMigrations(tmpDir))).not.toThrow();
     });
 
-    it('recovers when a previous run was interrupted before the schema version advanced', () => {
-      // Simulate an interruption: the migration's DDL was applied but the
-      // version record was never written. A rerun must neither fail on the
-      // existing table nor lose the committed row, and must complete cleanly.
-      writeMigration(tmpDir, '001_create.sql', 'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);');
+    it('fails loudly when a version record is missing but its schema already exists', () => {
+      // Migrations commit their DDL and bookkeeping row together, so this state
+      // can only be produced out-of-band. The runner must not silently re-apply
+      // the migration or lose the committed row; it surfaces the conflict.
+      writeMigration(
+        tmpDir,
+        '001_create.sql',
+        'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);',
+      );
       writeMigration(tmpDir, '001_create.down.sql', 'DROP TABLE items;');
       applyPendingMigrations(db, loadMigrations(tmpDir));
       db.prepare(`INSERT INTO items (id, label) VALUES (1, 'kept')`).run();
       db.prepare(`DELETE FROM schema_migrations WHERE version = 1`).run();
       expect(getSchemaVersion(db)).toBe(0);
 
-      expect(applyPendingMigrations(db, loadMigrations(tmpDir))).toEqual([1]);
-      expect(getSchemaVersion(db)).toBe(1);
+      expect(() => applyPendingMigrations(db, loadMigrations(tmpDir))).toThrow(
+        /Migration 1_create failed: table items already exists/,
+      );
+      expect(getSchemaVersion(db)).toBe(0);
       const rows = db.prepare(`SELECT id, label FROM items`).all();
       expect(rows).toEqual([{ id: 1, label: 'kept' }]);
     });
@@ -223,6 +229,8 @@ describe('Versioned SQL migrations', () => {
         'kv_store',
         'notifications',
         'pledges',
+        'seed_markers',
+        'seed_metadata',
         'webhook_dead_letter_queue',
       ]);
       expect(schema.tables.campaigns).toEqual(

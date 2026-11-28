@@ -33,9 +33,9 @@ let initCampaignStore: (typeof import('./services/campaignStore'))['initCampaign
 let getDb: (typeof import('./services/db'))['getDb'];
 let invalidateCampaignCache: (typeof import('./services/campaignCache'))['invalidateCampaignCache'];
 
-const CREATOR = `G${'A'.repeat(55)}`;
-const CONTRIBUTOR_A = `G${'B'.repeat(55)}`;
-const CONTRIBUTOR_B = `G${'C'.repeat(55)}`;
+const CREATOR = `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`;
+const CONTRIBUTOR_A = `GBBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEFZSP`;
+const CONTRIBUTOR_B = `GBBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGWKN`;
 
 function nowInSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -196,12 +196,12 @@ describe('POST /api/campaigns/:id/pledges', () => {
   });
 
   it('rejects pledge when token is not accepted by the campaign', async () => {
-    const campaign = seedCampaign({ acceptedTokens: ['USDC'] });
+    const campaign = seedCampaign({ acceptedTokens: ['XLM'] });
 
     const response = await request(app).post(`/api/campaigns/${campaign.id}/pledges`).send({
       contributor: CONTRIBUTOR_A,
       amount: 50,
-      assetCode: 'UNKNOWN_TOKEN',
+      assetCode: 'USDC',
     });
 
     expect(response.status).toBe(400);
@@ -215,12 +215,14 @@ describe('POST /api/campaigns/:id/pledges', () => {
     const first = await request(app).post(`/api/campaigns/${campaign.id}/pledges`).send({
       contributor: CONTRIBUTOR_A,
       amount: 80,
+      assetCode: 'USDC',
     });
     expect(first.status).toBe(201);
 
     const second = await request(app).post(`/api/campaigns/${campaign.id}/pledges`).send({
       contributor: CONTRIBUTOR_A,
       amount: 30,
+      assetCode: 'USDC',
     });
     expect(second.status).toBe(400);
     expect(second.body.error.code).toBe('MAX_PER_CONTRIBUTOR_EXCEEDED');
@@ -233,6 +235,7 @@ describe('POST /api/campaigns/:id/pledges', () => {
     const response = await request(app).post(`/api/campaigns/${campaign.id}/pledges`).send({
       contributor: CONTRIBUTOR_A,
       amount: 150,
+      assetCode: 'USDC',
     });
 
     expect(response.status).toBe(400);

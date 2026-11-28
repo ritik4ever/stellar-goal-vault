@@ -162,9 +162,7 @@ test.describe('Wallet flow E2E fixtures (rerun-safe)', () => {
     await expect
       .poll(async () => (await readWalletMockSnapshot(page)).status)
       .toBe('awaiting_signature');
-    await expect
-      .poll(async () => (await readWalletMockSnapshot(page)).pendingCount)
-      .toBe(1);
+    await expect.poll(async () => (await readWalletMockSnapshot(page)).pendingCount).toBe(1);
 
     const resolvedCount = await resolveDelayedSignatures(page, 'approve');
     expect(resolvedCount).toBe(1);
@@ -183,40 +181,41 @@ test.describe('Wallet flow E2E fixtures (rerun-safe)', () => {
     await mockFreighter(page, CONTRIBUTOR, { sign: 'delay' });
     await openFixturePage(page);
 
-    const cancelled = page.evaluate(({ xdr }) => {
-      const messageId = `sgv-cancel-${Date.now()}`;
-      return new Promise<Record<string, unknown>>((resolve) => {
-        function onMessage(event: MessageEvent) {
-          const data = event.data as {
-            source?: string;
-            messageId?: string;
-            messagedId?: string;
-          } | null;
-          if (!data || data.source !== 'FREIGHTER_EXTERNAL_MSG_RESPONSE') {
-            return;
+    const cancelled = page.evaluate(
+      ({ xdr }) => {
+        const messageId = `sgv-cancel-${Date.now()}`;
+        return new Promise<Record<string, unknown>>((resolve) => {
+          function onMessage(event: MessageEvent) {
+            const data = event.data as {
+              source?: string;
+              messageId?: string;
+              messagedId?: string;
+            } | null;
+            if (!data || data.source !== 'FREIGHTER_EXTERNAL_MSG_RESPONSE') {
+              return;
+            }
+            if (data.messageId !== messageId && data.messagedId !== messageId) {
+              return;
+            }
+            window.removeEventListener('message', onMessage);
+            resolve(data as Record<string, unknown>);
           }
-          if (data.messageId !== messageId && data.messagedId !== messageId) {
-            return;
-          }
-          window.removeEventListener('message', onMessage);
-          resolve(data as Record<string, unknown>);
-        }
-        window.addEventListener('message', onMessage);
-        window.postMessage(
-          {
-            source: 'FREIGHTER_EXTERNAL_MSG_REQUEST',
-            messageId,
-            type: 'SUBMIT_TRANSACTION',
-            transactionXdr: xdr,
-          },
-          '*',
-        );
-      });
-    }, { xdr: SAMPLE_XDR });
+          window.addEventListener('message', onMessage);
+          window.postMessage(
+            {
+              source: 'FREIGHTER_EXTERNAL_MSG_REQUEST',
+              messageId,
+              type: 'SUBMIT_TRANSACTION',
+              transactionXdr: xdr,
+            },
+            '*',
+          );
+        });
+      },
+      { xdr: SAMPLE_XDR },
+    );
 
-    await expect
-      .poll(async () => (await readWalletMockSnapshot(page)).pendingCount)
-      .toBe(1);
+    await expect.poll(async () => (await readWalletMockSnapshot(page)).pendingCount).toBe(1);
 
     // Invalid retry setup must fail before cancelling the parked signature
     // or installing a new bridge that could approve the next request.
@@ -255,9 +254,7 @@ test.describe('Wallet flow E2E fixtures (rerun-safe)', () => {
       // The first attempt may reject when the mock is reinstalled.
     });
 
-    await expect
-      .poll(async () => (await readWalletMockSnapshot(page)).pendingCount)
-      .toBe(1);
+    await expect.poll(async () => (await readWalletMockSnapshot(page)).pendingCount).toBe(1);
 
     // Simulates a Playwright retry / second setup on the same page context.
     await mockFreighter(page, CONTRIBUTOR, { sign: 'approve' });

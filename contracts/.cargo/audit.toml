@@ -1,0 +1,8 @@
+# cargo-audit configuration for the Soroban contract.
+[advisories]
+ignore = [
+  # crypto-bigint 0.5.5 is pinned transitively by soroban-env-host 28 through
+  # elliptic-curve/k256. There is no compatible 0.7.x release to upgrade to;
+  # drop this entry once soroban-sdk ships a host that uses crypto-bigint >= 0.7.6.
+  "RUSTSEC-2026-0387",
+]

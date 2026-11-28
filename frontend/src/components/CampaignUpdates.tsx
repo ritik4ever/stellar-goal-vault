@@ -65,7 +65,6 @@ function sanitizeMarkdown(markdown: string): string {
 }
 
 export function CampaignUpdates({
-  campaignId,
   creator,
   updates = [],
   connectedWallet = null,
@@ -194,13 +193,13 @@ export function CampaignUpdates({
                           {children}
                         </a>
                       ),
-                      code: ({ inline, children }) =>
-                        inline ? (
-                          <code>{children}</code>
-                        ) : (
+                      code: ({ className, children }) =>
+                        className ? (
                           <pre>
-                            <code>{children}</code>
+                            <code className={className}>{children}</code>
                           </pre>
+                        ) : (
+                          <code>{children}</code>
                         ),
                     }}
                   >

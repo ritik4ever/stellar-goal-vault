@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+**/coverage
+playwright-report
+test-results
+# Soroban writes these snapshots verbatim; formatting them would cause test churn.
+contracts/test_snapshots
+package-lock.json
+**/package-lock.json

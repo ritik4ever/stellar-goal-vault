@@ -66,7 +66,7 @@ beforeAll(async () => {
     freshness: 'fresh',
     lagMs: 0,
     consecutiveErrors: 0,
-  } as any);
+  });
 });
 
 beforeEach(() => {
@@ -216,8 +216,8 @@ describe('CORS — malformed Origin header values', () => {
         .set('Origin', 'https://app.example.com\r\nX-Injected: pwned');
 
       expect(res.status).toBe(403);
-    } catch (err: any) {
-      expect(err.code).toBe('ERR_INVALID_CHAR');
+    } catch (err) {
+      expect((err as NodeJS.ErrnoException).code).toBe('ERR_INVALID_CHAR');
     }
   });
 
@@ -342,8 +342,8 @@ describe('CORS — unicode and homograph bypass attempts', () => {
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('FORBIDDEN');
       expect(res.headers['access-control-allow-origin']).toBeUndefined();
-    } catch (err: any) {
-      expect(err.code).toBe('ERR_INVALID_CHAR');
+    } catch (err) {
+      expect((err as NodeJS.ErrnoException).code).toBe('ERR_INVALID_CHAR');
     }
   });
 

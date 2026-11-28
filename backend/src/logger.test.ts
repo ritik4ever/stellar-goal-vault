@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger, logError, logRequest, normalizeLogLevel } from './logger';
 
+interface LogPayload {
+  event?: string;
+  message?: string;
+  requestId?: string;
+  err?: { message?: string; stack?: string };
+  [key: string]: unknown;
+}
+
 describe('logger', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -27,7 +35,7 @@ describe('logger', () => {
     );
 
     expect(infoSpy).toHaveBeenCalledTimes(1);
-    const payload = infoSpy.mock.calls[0][0] as any;
+    const payload = infoSpy.mock.calls[0][0] as LogPayload;
 
     expect(payload).toMatchObject({
       event: 'http_request',
@@ -58,7 +66,7 @@ describe('logger', () => {
     );
 
     expect(infoSpy).toHaveBeenCalledTimes(1);
-    const payload = infoSpy.mock.calls[0][0] as any;
+    const payload = infoSpy.mock.calls[0][0] as LogPayload;
 
     expect(payload).toMatchObject({
       event: 'http_request',
@@ -85,7 +93,7 @@ describe('logger', () => {
     );
 
     expect(infoSpy).toHaveBeenCalledTimes(1);
-    const payload = infoSpy.mock.calls[0][0] as any;
+    const payload = infoSpy.mock.calls[0][0] as LogPayload;
 
     expect(payload).toMatchObject({
       event: 'http_request',
@@ -104,15 +112,15 @@ describe('logger', () => {
     logError(err, { event: 'request_error', path: '/api/campaigns', status: 500 }, 'info');
 
     expect(errorSpy).toHaveBeenCalledTimes(1);
-    const payload = errorSpy.mock.calls[0][0] as any;
+    const payload = errorSpy.mock.calls[0][0] as LogPayload;
 
     expect(payload).toMatchObject({
       event: 'request_error',
       path: '/api/campaigns',
       status: 500,
     });
-    expect(payload.err.message).toBe('Boom');
-    expect(payload.err.stack).toContain('Boom');
+    expect(payload.err?.message).toBe('Boom');
+    expect(payload.err?.stack).toContain('Boom');
     expect(payload.err.name).toBe('Error');
   });
 });

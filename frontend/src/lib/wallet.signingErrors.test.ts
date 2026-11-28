@@ -31,7 +31,7 @@ const PUBLIC_KEY = `G${'A'.repeat(55)}`;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  delete (window as any).rabet;
+  delete (window as unknown as Record<string, unknown>).rabet;
   walletApiMocks.freighter.isConnected.mockResolvedValue(true);
   walletApiMocks.freighter.requestAccess.mockResolvedValue(PUBLIC_KEY);
   walletApiMocks.freighter.getNetworkDetails.mockResolvedValue({

@@ -66,6 +66,21 @@ vi.mock('@stellar/stellar-sdk', () => {
       scValType: opts?.type ?? 'unknown',
       value,
     }),
+    // The generated client decodes scalar return values with scValToNative.
+    // Mirror that for the lightweight ScVal doubles used in these tests.
+    scValToNative: (value: unknown) => {
+      const scVal = value as {
+        u64?: () => { toString(): string };
+        i128?: () => { toString(): string };
+        u32?: () => number;
+        str?: () => { toString(): string };
+      };
+      if (scVal.u64) return BigInt(scVal.u64().toString());
+      if (scVal.i128) return BigInt(scVal.i128().toString());
+      if (scVal.u32) return scVal.u32();
+      if (scVal.str) return scVal.str().toString();
+      return value;
+    },
   };
 });
 

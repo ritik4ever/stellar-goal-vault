@@ -344,7 +344,7 @@ describe('signing failure classes (#931)', () => {
     // Hang the first transaction in pending state
     mockServer.getTransaction.mockImplementation(() => new Promise(() => {}));
 
-    const firstPromise = pledge();
+    void pledge();
 
     // Attempt second submission with same logical action
     const secondError = await pledge().catch((e) => e);

@@ -1,7 +1,10 @@
 export type CampaignStatus = 'open' | 'funded' | 'claimed' | 'failed';
 
 export type NotificationType =
-  'new_pledge' | 'campaign_funded' | 'refund_available' | 'creator_update';
+  | 'new_pledge'
+  | 'campaign_funded'
+  | 'refund_available'
+  | 'creator_update';
 
 export interface NotificationItem {
   id: number;
@@ -137,6 +140,7 @@ export interface AppConfig {
   sorobanRpcUrl: string;
   contractId: string;
   networkPassphrase: string;
+  walletNetworkPassphrase?: string | null;
   contractAmountDecimals: number;
   walletIntegrationReady: boolean;
   assetAddresses: Record<string, string>;

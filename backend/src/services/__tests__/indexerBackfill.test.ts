@@ -17,6 +17,14 @@ describe('Indexer backfill behavior and replay safety', () => {
 
   it('idempotently backfills ledger ranges overlapping live polling without duplicate events', async () => {
     const db = getDb();
+    // campaign_events has a foreign key to campaigns, so the backfilled campaign
+    // must exist before its events can be ingested.
+    db.prepare(
+      `INSERT INTO campaigns
+         (id, creator, title, description, accepted_tokens_json, target_amount, pledged_amount, deadline, created_at)
+       VALUES ('camp-1', 'GCREATOR', 'Backfill', 'Backfill fixture campaign', '["XLM"]', 1000, 0, ?, ?)`,
+    ).run(Math.floor(Date.now() / 1000) + 3600, Math.floor(Date.now() / 1000));
+
     const mockEvents: RawRpcEvent[] = [
       {
         contract_id: 'contract-1',
@@ -47,15 +55,14 @@ describe('Indexer backfill behavior and replay safety', () => {
     expect(result2.eventsProcessed).toBe(0); // 0 new events because they are deduplicated
 
     // Verify row count in DB
-    const count = (db.prepare('SELECT count(*) as count FROM campaign_events').get() as { count: number }).count;
+    const count = (
+      db.prepare('SELECT count(*) as count FROM campaign_events').get() as { count: number }
+    ).count;
     expect(count).toBe(2);
   });
 
   it('rejects invalid ledger boundary ranges cleanly', async () => {
-    const result = await runIndexerBackfill(
-      { startLedger: 200, endLedger: 100 },
-      async () => [],
-    );
+    const result = await runIndexerBackfill({ startLedger: 200, endLedger: 100 }, async () => []);
     expect(result.status).toBe('rejected');
     expect(result.reason).toContain('exceeds endLedger');
   });

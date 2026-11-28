@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { StrKey } from '@stellar/stellar-sdk';
 
 import type { CampaignInput, PledgeInput } from '../src/services/campaignStore';
 
@@ -38,14 +39,17 @@ export function buildPastDeadline(
   return baseSeconds - offsetSeconds;
 }
 
-/** Deterministic Stellar-looking account address: `G` followed by 55 repeats. */
+/**
+ * Deterministic Stellar account address with a valid StrKey checksum, derived
+ * from the first alphanumeric character of `fill`.
+ */
 export function buildAddress(fill: string): string {
   const char =
     fill
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '')
       .charAt(0) || 'A';
-  return `G${char.repeat(55)}`;
+  return StrKey.encodeEd25519PublicKey(Buffer.alloc(32, char.charCodeAt(0)));
 }
 
 /** Named wallets shared across the suite (all valid 56-char account ids). */

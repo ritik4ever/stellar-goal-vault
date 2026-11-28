@@ -20,9 +20,16 @@ export function useMediaQuery(query: string): boolean {
     if (typeof media.addEventListener === 'function') {
       media.addEventListener('change', listener);
       return () => media.removeEventListener('change', listener);
-    } else if (typeof (media as any).addListener === 'function') {
-      (media as any).addListener(listener);
-      return () => (media as any).removeListener(listener);
+    }
+
+    // Safari < 14 exposes the deprecated listener API only.
+    const legacyMedia = media as MediaQueryList & {
+      addListener?: (listener: (event: MediaQueryListEvent) => void) => void;
+      removeListener?: (listener: (event: MediaQueryListEvent) => void) => void;
+    };
+    if (typeof legacyMedia.addListener === 'function') {
+      legacyMedia.addListener(listener);
+      return () => legacyMedia.removeListener?.(listener);
     }
   }, [query]);
 

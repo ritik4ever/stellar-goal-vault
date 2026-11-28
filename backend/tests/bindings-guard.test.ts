@@ -67,7 +67,7 @@ describe('resolveContractId', () => {
   });
 
   it('rejects malformed IDs such as account addresses', () => {
-    const account = `G${'A'.repeat(55)}`;
+    const account = `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`;
     expect(() => resolveContractId(account, null)).toThrow(/not a valid Soroban contract ID/);
   });
 
@@ -200,7 +200,9 @@ describe('resolveNetworkConfig', () => {
 
   describe('Recovery Paths for Network Mismatches', () => {
     it('includes recovery message when unsupported network is provided', () => {
-      expect(() => resolveNetworkConfig({ network: 'bad-net' })).toThrow(/Recovery: set NETWORK to one of/);
+      expect(() => resolveNetworkConfig({ network: 'bad-net' })).toThrow(
+        /Recovery: set NETWORK to one of/,
+      );
     });
 
     it('includes recovery message when testnet has mainnet passphrase', () => {
@@ -229,7 +231,10 @@ describe('resolveNetworkConfig', () => {
 
     it('rejects futurenet with conflicting RPC URL and provides recovery path', () => {
       expect(() =>
-        resolveNetworkConfig({ network: 'futurenet', rpcUrl: 'https://soroban-testnet.stellar.org' }),
+        resolveNetworkConfig({
+          network: 'futurenet',
+          rpcUrl: 'https://soroban-testnet.stellar.org',
+        }),
       ).toThrow(/Recovery: unset RPC_URL to use the futurenet default/);
     });
 
@@ -256,7 +261,9 @@ describe('isValidSecretKey', () => {
     expect(isValidSecretKey('')).toBe(false);
     expect(isValidSecretKey('S...')).toBe(false);
     expect(isValidSecretKey('YOUR_SECRET_KEY')).toBe(false);
-    expect(isValidSecretKey(`G${'A'.repeat(55)}`)).toBe(false); // account public key
+    expect(isValidSecretKey(`GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`)).toBe(
+      false,
+    ); // account public key
     expect(isValidSecretKey(`C${'A'.repeat(55)}`)).toBe(false); // contract strkey
     expect(isValidSecretKey('S123')).toBe(false); // too short
     expect(isValidSecretKey(`s${'A'.repeat(55)}`)).toBe(false); // lowercase
@@ -300,16 +307,20 @@ describe('resolveDeploymentConfig', () => {
   });
 
   it('rejects placeholder SECRET_KEY with recovery path', () => {
-    expect(() => resolveDeploymentConfig({ secretKey: 'S...' })).toThrow(/Invalid SECRET_KEY format/);
+    expect(() => resolveDeploymentConfig({ secretKey: 'S...' })).toThrow(
+      /Invalid SECRET_KEY format/,
+    );
     expect(() => resolveDeploymentConfig({ secretKey: 'YOUR_SECRET_KEY' })).toThrow(
       /Recovery: provide a valid 56-character base32 secret key/,
     );
   });
 
   it('rejects malformed SECRET_KEY with recovery path', () => {
-    expect(() => resolveDeploymentConfig({ secretKey: `G${'A'.repeat(55)}` })).toThrow(
-      /Invalid SECRET_KEY format/,
-    );
+    expect(() =>
+      resolveDeploymentConfig({
+        secretKey: `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`,
+      }),
+    ).toThrow(/Invalid SECRET_KEY format/);
     expect(() => resolveDeploymentConfig({ secretKey: 'S123' })).toThrow(
       /Recovery: provide a valid 56-character base32 secret key/,
     );

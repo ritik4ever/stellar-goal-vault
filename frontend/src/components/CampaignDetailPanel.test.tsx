@@ -147,7 +147,7 @@ describe('CampaignDetailPanel', () => {
       render(
         <BrowserRouter>
           <CampaignDetailPanel
-            campaign={invalidCampaign as any}
+            campaign={invalidCampaign as unknown as Campaign}
             appConfig={mockConfig}
             isLoading={false}
           />

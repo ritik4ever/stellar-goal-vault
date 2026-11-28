@@ -38,7 +38,9 @@ export function filterDiscoverableCampaigns(
   options: { category?: CampaignCategory | 'all'; query?: string; onlyActive?: boolean },
 ): DiscoverableCampaign[] {
   const category = options.category ?? 'all';
-  const q = String(options.query ?? '').trim().toLowerCase();
+  const q = String(options.query ?? '')
+    .trim()
+    .toLowerCase();
   const onlyActive = Boolean(options.onlyActive);
 
   return campaigns.filter((c) => {

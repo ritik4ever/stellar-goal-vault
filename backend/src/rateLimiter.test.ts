@@ -3,7 +3,7 @@ import { applyRateLimit, clearRateLimitCache } from './index';
 import { Request, Response } from 'express';
 
 describe('Rate Limiter Middleware', () => {
-  let mockReq: Partial<Request>;
+  let mockReq: Partial<Request> & { rateLimitedProcessed?: boolean };
   let mockRes: Partial<Response>;
   let nextCalled: boolean;
   let headers: Record<string, string>;
@@ -57,13 +57,13 @@ describe('Rate Limiter Middleware', () => {
 
     // Second request
     nextCalled = false;
-    delete (mockReq as any).rateLimitedProcessed;
+    delete mockReq.rateLimitedProcessed;
     middleware(mockReq as Request, mockRes as Response, next);
     expect(nextCalled).toBe(true);
 
     // Third request - should exceed limit
     nextCalled = false;
-    delete (mockReq as any).rateLimitedProcessed;
+    delete mockReq.rateLimitedProcessed;
     let rateLimitError: unknown;
     try {
       middleware(mockReq as Request, mockRes as Response, next);

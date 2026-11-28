@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sql } from 'better-sqlite3';
 
 const TEST_DB_PATH = path.join('/tmp', `stellar-goal-vault-campaign-store-${process.pid}.db`);
 
@@ -26,9 +25,9 @@ let addPledge: CampaignStoreModule['addPledge'];
 let claimCampaign: CampaignStoreModule['claimCampaign'];
 let getCampaignAnalytics: CampaignStoreModule['getCampaignAnalytics'];
 
-const CREATOR = `G${'A'.repeat(55)}`;
-const CONTRIBUTOR = `G${'B'.repeat(55)}`;
-const CONTRIBUTOR2 = `G${'C'.repeat(55)}`;
+const CREATOR = `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`;
+const CONTRIBUTOR = `GBBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEFZSP`;
+const CONTRIBUTOR2 = `GBBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGWKN`;
 const TX_HASH = 'a'.repeat(64);
 
 // Deterministic time control for deadline and lifecycle tests

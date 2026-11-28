@@ -12,11 +12,7 @@ export const PLACEHOLDER_CONTRACT_IDS = [
   'YOUR_MAINNET_CONTRACT_ID',
 ];
 
-export const PLACEHOLDER_SECRET_KEYS = [
-  'YOUR_SECRET_KEY',
-  'YOUR_STELLAR_SECRET_KEY',
-  'S...',
-];
+export const PLACEHOLDER_SECRET_KEYS = ['YOUR_SECRET_KEY', 'YOUR_STELLAR_SECRET_KEY', 'S...'];
 
 // Soroban contract strkey: "C" followed by 55 base32 characters.
 const CONTRACT_ID_PATTERN = /^C[A-Z2-7]{55}$/;
@@ -146,7 +142,10 @@ export function resolveNetworkConfig(input: NetworkConfigInput = {}): ResolvedNe
           `Recovery: unset NETWORK_PASSPHRASE to use the futurenet default ("${FUTURENET_PASSPHRASE}"), or set matching NETWORK.`,
       );
     }
-    if (rpcUrl && (rpcUrl.includes('testnet') || rpcUrl.includes('mainnet') || rpcUrl.includes('publicnode'))) {
+    if (
+      rpcUrl &&
+      (rpcUrl.includes('testnet') || rpcUrl.includes('mainnet') || rpcUrl.includes('publicnode'))
+    ) {
       throw new BindingsError(
         'Network mismatch: futurenet was selected but a conflicting RPC URL was provided.\n' +
           `Recovery: unset RPC_URL to use the futurenet default ("${DEFAULT_FUTURENET_RPC}"), or set matching NETWORK.`,

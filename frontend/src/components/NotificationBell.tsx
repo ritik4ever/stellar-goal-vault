@@ -34,7 +34,9 @@ export function NotificationBell({ wallet, campaignId }: NotificationBellProps) 
       const result = await listNotifications(wallet, { limit: 20 });
       setNotifications(result.data);
       setUnreadCount(result.unreadCount);
-    } catch {}
+    } catch {
+      // A failed poll keeps the previous notification list on screen.
+    }
   }, [wallet]);
 
   useEffect(() => {
@@ -72,7 +74,9 @@ export function NotificationBell({ wallet, campaignId }: NotificationBellProps) 
       await markAllNotificationsRead(wallet);
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
       setUnreadCount(0);
-    } catch {}
+    } catch {
+      // Marking read is best-effort; local state already reflects the action.
+    }
   };
 
   const filtered = campaignId

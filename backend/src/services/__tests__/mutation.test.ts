@@ -189,8 +189,9 @@ describe('calculateProgress – boundary conditions', () => {
     expect(progress.status).toBe('funded');
     expect(progress.canClaim).toBe(false); // deadline not reached
     expect(progress.canRefund).toBe(false);
-    // canPledge is false only when deadline passed OR claimed; funded+open still allows pledging
-    expect(progress.canPledge).toBe(true);
+    // A funded campaign cannot take further pledges: the funding cap rejects
+    // any amount that would push the pledged total above the target.
+    expect(progress.canPledge).toBe(false);
   });
 
   it('canClaim is true only when deadline passed AND pledgedAmount >= targetAmount', () => {

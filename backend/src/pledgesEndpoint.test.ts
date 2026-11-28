@@ -24,9 +24,9 @@ let getContributorPledgedTotal: CampaignStoreModule['getContributorPledgedTotal'
 let getDb: DbModule['getDb'];
 let parsePledgeListPaginationQuery: ValidationModule['parsePledgeListPaginationQuery'];
 
-const CREATOR = `G${'A'.repeat(55)}`;
-const CONTRIBUTOR_A = `G${'B'.repeat(55)}`;
-const CONTRIBUTOR_B = `G${'C'.repeat(55)}`;
+const CREATOR = `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`;
+const CONTRIBUTOR_A = `GBBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEFZSP`;
+const CONTRIBUTOR_B = `GBBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGWKN`;
 
 function nowInSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -166,7 +166,7 @@ describe('concurrent pledge race condition', () => {
     // Create 10 concurrent pledges from the same contributor using setTimeout to simulate true concurrency
     const pledgePromises = Array.from(
       { length: concurrentPledges },
-      (_, i) =>
+      () =>
         new Promise((resolve, reject) => {
           // Use setImmediate to allow the event loop to interleave operations
           setImmediate(() => {
@@ -190,7 +190,6 @@ describe('concurrent pledge race condition', () => {
     expect(failed).toBe(5);
 
     // Verify the final pledged amount does not exceed the limit
-    const finalCampaign = getCampaignWithProgress(campaign.id);
     const contributorTotal = getContributorPledgedTotal(campaign.id, contributor);
     expect(contributorTotal).toBeLessThanOrEqual(50);
     expect(contributorTotal).toBeGreaterThan(0);

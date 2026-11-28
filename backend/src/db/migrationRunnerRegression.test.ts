@@ -2,16 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  ensureCampaignsIntegrityConstraints,
-  ensureMigrationRunnerIndexes,
-  getDb,
-  initDb,
-  migrate,
-  resetDbForTests,
-  runMigrations,
-  type SQLiteDatabase,
-} from './index';
+import { getDb, initDb, migrate, resetDbForTests } from './index';
 
 const TEST_DB = path.join('/tmp', `sgv-migration-runner-regression-${process.pid}.db`);
 
@@ -490,9 +481,9 @@ describe('Migration runner database regression tests (#881)', () => {
         expect(() => migrate(db)).not.toThrow();
         expect(() => migrate(db)).not.toThrow();
 
-        const rows = db
-          .prepare('SELECT id FROM campaigns WHERE id = ?')
-          .all('c-restart') as Array<{ id: string }>;
+        const rows = db.prepare('SELECT id FROM campaigns WHERE id = ?').all('c-restart') as Array<{
+          id: string;
+        }>;
         expect(rows).toHaveLength(1);
 
         const campaign = db

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 
 const { freighterMocks, assembleTransactionMock } = vi.hoisted(() => ({
   freighterMocks: {
@@ -23,7 +24,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
   };
 });
 
-import { Account, Keypair, TransactionBuilder, rpc } from '@stellar/stellar-sdk';
+import { Account, Keypair, Transaction, TransactionBuilder, rpc } from '@stellar/stellar-sdk';
 import {
   amountToContractUnits,
   connectFreighterWallet,
@@ -57,31 +58,30 @@ describe('freighter helpers and wallet integration', () => {
     },
   };
 
-  let getAccountSpy: any;
-  let simulateSpy: any;
-  let sendTransactionSpy: any;
-  let getTransactionSpy: any;
-  let fromXdrSpy: any;
+  let simulateSpy: MockInstance;
+  let sendTransactionSpy: MockInstance;
+  let getTransactionSpy: MockInstance;
 
   beforeEach(() => {
     vi.clearAllMocks();
 
-    getAccountSpy = vi
-      .spyOn(rpc.Server.prototype, 'getAccount')
-      .mockImplementation(async (account: string) => new Account(account, '100'));
+    vi.spyOn(rpc.Server.prototype, 'getAccount').mockImplementation(
+      async (account: string) => new Account(account, '100'),
+    );
 
     simulateSpy = vi
       .spyOn(rpc.Server.prototype, 'simulateTransaction')
-      .mockResolvedValue({} as any);
+      .mockResolvedValue({} as unknown as rpc.Api.SimulateTransactionResponse);
 
-    sendTransactionSpy = vi
-      .spyOn(rpc.Server.prototype, 'sendTransaction')
-      .mockResolvedValue({ status: 'PENDING', hash: 'tx-test-hash-123' } as any);
+    sendTransactionSpy = vi.spyOn(rpc.Server.prototype, 'sendTransaction').mockResolvedValue({
+      status: 'PENDING',
+      hash: 'tx-test-hash-123',
+    } as unknown as rpc.Api.SendTransactionResponse);
 
     getTransactionSpy = vi.spyOn(rpc.Server.prototype, 'getTransaction').mockResolvedValue({
       status: rpc.Api.GetTransactionStatus.SUCCESS,
       createdAt: 1700000000,
-    } as any);
+    } as unknown as rpc.Api.GetTransactionResponse);
 
     assembleTransactionMock.mockReturnValue({
       build: () => ({
@@ -90,7 +90,7 @@ describe('freighter helpers and wallet integration', () => {
       }),
     });
 
-    fromXdrSpy = vi.spyOn(TransactionBuilder, 'fromXDR').mockReturnValue({} as any);
+    vi.spyOn(TransactionBuilder, 'fromXDR').mockReturnValue({} as unknown as Transaction);
 
     freighterMocks.isConnected.mockResolvedValue(true);
     freighterMocks.requestAccess.mockResolvedValue(CONTRIBUTOR);

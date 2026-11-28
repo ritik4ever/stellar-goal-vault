@@ -111,7 +111,7 @@ type SeedPledge = {
 const BASE_CAMPAIGNS: SeedCampaign[] = [
   {
     id: '1',
-    creator: `G${'A'.repeat(55)}`,
+    creator: `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`,
     title: 'Open deterministic campaign',
     description: 'Deterministic campaign seed for open status checks.',
     assetCode: 'USDC',
@@ -123,7 +123,7 @@ const BASE_CAMPAIGNS: SeedCampaign[] = [
   },
   {
     id: '2',
-    creator: `G${'B'.repeat(55)}`,
+    creator: `GBBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEFZSP`,
     title: 'Funded deterministic campaign',
     description: 'Deterministic campaign seed for funded status checks.',
     assetCode: 'XLM',
@@ -135,7 +135,7 @@ const BASE_CAMPAIGNS: SeedCampaign[] = [
   },
   {
     id: '3',
-    creator: `G${'C'.repeat(55)}`,
+    creator: `GBBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGQ2DINBUGWKN`,
     title: 'Claimed deterministic campaign',
     description: 'Deterministic campaign seed for claimed status checks.',
     assetCode: 'USDC',
@@ -150,21 +150,21 @@ const BASE_CAMPAIGNS: SeedCampaign[] = [
 const BASE_PLEDGES: SeedPledge[] = [
   {
     campaignId: '1',
-    contributor: `G${'D'.repeat(55)}`,
+    contributor: `GBCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIZCA`,
     amount: 100,
     assetCode: 'USDC',
     createdAt: FIXED_NOW - 250,
   },
   {
     campaignId: '2',
-    contributor: `G${'E'.repeat(55)}`,
+    contributor: `GBCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCULW2C`,
     amount: 250,
     assetCode: 'XLM',
     createdAt: FIXED_NOW - 150,
   },
   {
     campaignId: '3',
-    contributor: `G${'F'.repeat(55)}`,
+    contributor: `GBDEMRSGIZDEMRSGIZDEMRSGIZDEMRSGIZDEMRSGIZDEMRSGIZDEMGSF`,
     amount: 300,
     assetCode: 'USDC',
     createdAt: FIXED_NOW - 850,

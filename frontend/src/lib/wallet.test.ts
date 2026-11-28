@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const testWindow = window as unknown as Window & Record<string, unknown>;
+
 const freighterMocks = vi.hoisted(() => ({
   isConnected: vi.fn(),
   requestAccess: vi.fn(),
@@ -48,9 +50,9 @@ describe('wallet adapter boundary tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
-    delete (window as any).rabet;
-    delete (window as any).xBullSDK;
-    delete (window as any).lobstrSignerExtensionApi;
+    delete testWindow.rabet;
+    delete testWindow.xBullSDK;
+    delete testWindow.lobstrSignerExtensionApi;
   });
 
   describe('connect path', () => {
@@ -71,7 +73,7 @@ describe('wallet adapter boundary tests', () => {
     });
 
     it('connects rabet successfully when window.rabet is available', async () => {
-      (window as any).rabet = {
+      testWindow.rabet = {
         connect: vi.fn().mockResolvedValue({ publicKey: MOCK_PUBKEY }),
       };
 
@@ -120,7 +122,7 @@ describe('wallet adapter boundary tests', () => {
     });
 
     it('handles rabet access rejection', async () => {
-      (window as any).rabet = {
+      testWindow.rabet = {
         connect: vi.fn().mockResolvedValue({ error: 'User rejected connection' }),
       };
 
@@ -158,7 +160,7 @@ describe('wallet adapter boundary tests', () => {
     });
 
     it('signs transaction with rabet adapter', async () => {
-      (window as any).rabet = {
+      testWindow.rabet = {
         sign: vi.fn().mockResolvedValue({ xdr: 'signed-xdr-rabet' }),
       };
 
@@ -169,7 +171,7 @@ describe('wallet adapter boundary tests', () => {
     });
 
     it('handles rabet signing rejection', async () => {
-      (window as any).rabet = {
+      testWindow.rabet = {
         sign: vi.fn().mockResolvedValue({ error: 'Signing rejected' }),
       };
 
@@ -216,7 +218,7 @@ describe('wallet adapter boundary tests', () => {
   describe('wallet detection and persistence', () => {
     it('detects available wallets accurately', async () => {
       freighterMocks.isConnected.mockResolvedValue(true);
-      (window as any).rabet = {};
+      testWindow.rabet = {};
 
       const detected = await detectWallets();
       const freighter = detected.find((w) => w.id === 'freighter');

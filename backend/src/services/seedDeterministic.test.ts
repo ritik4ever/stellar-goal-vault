@@ -180,7 +180,7 @@ describe('seed rerun safety', () => {
     db.prepare(
       `INSERT INTO notifications (campaign_id, type, title, body, target_wallet, actor_wallet, is_read, created_at)
        VALUES (?, 'new_pledge', 't', 'b', ?, NULL, 0, ?)`,
-    ).run('1', `G${'S'.repeat(55)}`, 1_750_000_000);
+    ).run('1', `GBJVGU2TKNJVGU2TKNJVGU2TKNJVGU2TKNJVGU2TKNJVGU2TKNJVHKLG`, 1_750_000_000);
 
     const second = seedDeterministicState(3);
     expect(second).toEqual(first);
@@ -195,7 +195,7 @@ describe('seed rerun safety', () => {
     db.prepare(
       `INSERT INTO notifications (campaign_id, type, title, body, target_wallet, actor_wallet, is_read, created_at)
        VALUES (?, 'new_pledge', 't', 'b', ?, NULL, 0, ?)`,
-    ).run('1', `G${'T'.repeat(55)}`, 1_750_000_000);
+    ).run('1', `GBKFIVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFJFDL`, 1_750_000_000);
 
     const ids = seedDeterministicState(6);
     expect(ids).toEqual(['1', '2', '3', '4', '5', '6']);
@@ -219,7 +219,7 @@ describe('seed rerun safety', () => {
     db.prepare(
       `INSERT INTO notifications (campaign_id, type, title, body, target_wallet, actor_wallet, is_read, created_at)
        VALUES (?, 'new_pledge', 't', 'b', ?, NULL, 0, ?)`,
-    ).run('1', `G${'F'.repeat(55)}`, 1_750_000_000);
+    ).run('1', `GBDEMRSGIZDEMRSGIZDEMRSGIZDEMRSGIZDEMRSGIZDEMRSGIZDEMGSF`, 1_750_000_000);
 
     const ids = seedDeterministicState(3, { force: true });
     expect(ids).toEqual(['1', '2', '3']);
@@ -247,7 +247,8 @@ describe('seed rerun safety', () => {
 
     seedDeterministicState(3);
     const marker = db.prepare(`SELECT count FROM seed_markers LIMIT 1`).get() as
-      { count: number } | undefined;
+      | { count: number }
+      | undefined;
     expect(marker).toBeDefined();
     expect(marker?.count).toBe(3);
   });
@@ -275,7 +276,13 @@ describe('seed workflow database regression', () => {
           `INSERT INTO pledges (campaign_id, contributor, amount, asset_code, created_at, refunded_at, transaction_hash)
            VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
         )
-        .run('missing-campaign', `G${'Z'.repeat(55)}`, 10, 'USDC', 1_750_000_000),
+        .run(
+          'missing-campaign',
+          `GBNFUWS2LJNFUWS2LJNFUWS2LJNFUWS2LJNFUWS2LJNFUWS2LJNFV3TR`,
+          10,
+          'USDC',
+          1_750_000_000,
+        ),
     ).toThrow(/FOREIGN KEY/i);
   });
 
@@ -290,7 +297,7 @@ describe('seed workflow database regression', () => {
         )
         .run(
           '1',
-          `G${'A'.repeat(55)}`,
+          `GBAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCQKBIFAUCJ2I`,
           'dup',
           'dup',
           '["USDC"]',
@@ -322,7 +329,7 @@ describe('seed workflow database regression', () => {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         ).run(
           'rollback-temp',
-          `G${'R'.repeat(55)}`,
+          `GBJFEUSSKJJFEUSSKJJFEUSSKJJFEUSSKJJFEUSSKJJFEUSSKJJFEFTE`,
           'temp',
           'temp',
           '["USDC"]',
@@ -352,11 +359,16 @@ describe('seed workflow database regression', () => {
     db.prepare(
       `INSERT INTO notifications (campaign_id, type, title, body, target_wallet, actor_wallet, is_read, created_at)
        VALUES (?, 'new_pledge', 't', 'b', ?, NULL, 0, ?)`,
-    ).run('1', `G${'N'.repeat(55)}`, 1_750_000_000);
+    ).run('1', `GBHE4TSOJZHE4TSOJZHE4TSOJZHE4TSOJZHE4TSOJZHE4TSOJZHE5YSQ`, 1_750_000_000);
     db.prepare(
       `INSERT INTO campaign_comments (campaign_id, author, content, created_at, deleted_at)
        VALUES (?, ?, ?, ?, NULL)`,
-    ).run('1', `G${'M'.repeat(55)}`, 'stale comment', 1_750_000_000);
+    ).run(
+      '1',
+      `GBGU2TKNJVGU2TKNJVGU2TKNJVGU2TKNJVGU2TKNJVGU2TKNJVGU2I2X`,
+      'stale comment',
+      1_750_000_000,
+    );
     db.prepare(
       `INSERT INTO campaign_events (campaign_id, event_type, timestamp, actor, amount, metadata, blockchain_metadata)
        VALUES (?, 'pledge', ?, NULL, 1, NULL, NULL)`,

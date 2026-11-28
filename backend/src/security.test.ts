@@ -1,13 +1,39 @@
 import request from 'supertest';
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-// Set environment before importing app
-process.env.DB_PATH = ':memory:';
-process.env.NODE_ENV = 'test';
-process.env.CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-process.env.SOROBAN_RPC_URL = 'http://localhost:8000';
+// Set environment before importing app (vi.hoisted runs before the imports below).
+vi.hoisted(() => {
+  process.env.DB_PATH = ':memory:';
+  process.env.NODE_ENV = 'test';
+  process.env.CONTRACT_ID = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  process.env.SOROBAN_RPC_URL = 'http://localhost:8000';
+});
 
 import { app } from './index';
+
+beforeAll(async () => {
+  const { initCampaignStore } = await import('./services/campaignStore');
+  initCampaignStore();
+
+  // The endpoint is only healthy when the indexer reports fresh state and the
+  // Soroban RPC probe succeeds; stub both so the success path is deterministic.
+  const indexer = await import('./services/eventIndexer');
+  vi.spyOn(indexer, 'getIndexerStatus').mockReturnValue({
+    running: true,
+    lastLedger: 100,
+    lastSyncedAt: new Date().toISOString(),
+    cursor: '100',
+    isHealthy: true,
+    freshness: 'fresh',
+    lagMs: 0,
+    consecutiveErrors: 0,
+  });
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200 }));
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('Security Headers (Helmet)', () => {
   it('should set Content-Security-Policy header', async () => {

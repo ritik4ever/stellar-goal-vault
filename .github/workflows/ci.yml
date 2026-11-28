@@ -25,7 +25,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 24
           cache: "npm"
           cache-dependency-path: backend/package-lock.json
 
@@ -88,7 +88,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 24
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
@@ -134,7 +134,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 24
           cache: "npm"
           cache-dependency-path: package-lock.json
 
@@ -155,11 +155,22 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          # soroban-sdk 28+ rejects wasm32-unknown-unknown on Rust 1.82+.
+          targets: wasm32v1-none
+
+      # soroban-sdk 28+ requires stellar-cli v25.2.0+ for contract builds.
+      - name: Install Stellar CLI
+        run: |
+          curl -fsSL -o stellar-cli.tar.gz \
+            https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz
+          tar -xzf stellar-cli.tar.gz
+          chmod +x stellar
+          sudo mv stellar /usr/local/bin/stellar
+          stellar --version
 
       - name: Build contract
         working-directory: contracts
-        run: cargo build --target wasm32-unknown-unknown --release
+        run: stellar contract build
 
       - name: Check for supply-chain attacks
         if: github.event_name == 'push' || github.event.inputs.supply-chain-checks == 'true'
@@ -170,7 +181,7 @@ jobs:
           # Check for known vulnerable crates
           cargo audit || true
           # Generate checksums for build artifacts
-          find target/wasm32-unknown-unknown/release -name "*.wasm" -exec sha256sum {} \; > /tmp/contract-artifacts.sha256 2>/dev/null || true
+          find target/wasm32v1-none/release -maxdepth 1 -name "*.wasm" -exec sha256sum {} \; > /tmp/contract-artifacts.sha256 2>/dev/null || true
         
       - name: Run contract tests
         working-directory: contracts

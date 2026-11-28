@@ -309,7 +309,7 @@ export async function submitFreighterClaim(params: {
     estimatedFee?: EstimatedFee;
   }) => Promise<boolean>;
 }): Promise<PledgeTransactionResult> {
-  const { campaignId, creator, config } = params;
+  const { campaignId, creator } = params;
   const lockKey = getInFlightSubmissionKey('claim', campaignId, creator);
   if (inFlightSubmissions.has(lockKey)) {
     throw createSigningError('TRANSACTION_IN_FLIGHT', {
@@ -406,7 +406,12 @@ async function executeFreighterClaim(params: {
 
   let preparedTransaction;
   try {
-    preparedTransaction = rpc.assembleTransaction(transaction, simulation as any).build();
+    preparedTransaction = rpc
+      .assembleTransaction(
+        transaction,
+        simulation as unknown as Parameters<typeof rpc.assembleTransaction>[1],
+      )
+      .build();
   } catch (error) {
     throw buildCausedError('SIMULATION_PREPARE_FAILED', error, 'MALFORMED_TRANSACTION');
   }
@@ -492,7 +497,7 @@ export async function submitFreighterPledge(params: {
     estimatedFee?: EstimatedFee;
   }) => Promise<boolean>;
 }): Promise<PledgeTransactionResult> {
-  const { campaignId, contributor, amount, config, assetCode } = params;
+  const { campaignId, contributor, amount, assetCode } = params;
   const lockKey = getInFlightSubmissionKey('pledge', campaignId, contributor);
   if (inFlightSubmissions.has(lockKey)) {
     throw createSigningError('TRANSACTION_IN_FLIGHT', {
@@ -603,7 +608,12 @@ async function executeFreighterPledge(params: {
 
   let preparedTransaction;
   try {
-    preparedTransaction = rpc.assembleTransaction(transaction, simulation as any).build();
+    preparedTransaction = rpc
+      .assembleTransaction(
+        transaction,
+        simulation as unknown as Parameters<typeof rpc.assembleTransaction>[1],
+      )
+      .build();
   } catch (error) {
     throw buildCausedError('SIMULATION_PREPARE_FAILED', error, 'MALFORMED_TRANSACTION');
   }

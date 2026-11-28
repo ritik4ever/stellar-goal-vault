@@ -22,8 +22,22 @@ describe('campaignComparison (#609)', () => {
 
   it('computes side-by-side comparison metrics and highlights leader badges', () => {
     const matrix = buildCampaignComparisonMatrix([
-      { id: 'c1', title: 'Solar Grid', targetAmount: 1000, pledgedAmount: 800, contributorsCount: 16, deadlineIso: '2026-12-01T00:00:00Z' },
-      { id: 'c2', title: 'Clean Water', targetAmount: 500, pledgedAmount: 450, contributorsCount: 9, deadlineIso: '2026-12-01T00:00:00Z' },
+      {
+        id: 'c1',
+        title: 'Solar Grid',
+        targetAmount: 1000,
+        pledgedAmount: 800,
+        contributorsCount: 16,
+        deadlineIso: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'c2',
+        title: 'Clean Water',
+        targetAmount: 500,
+        pledgedAmount: 450,
+        contributorsCount: 9,
+        deadlineIso: '2026-12-01T00:00:00Z',
+      },
     ]);
     expect(matrix).toHaveLength(2);
     expect(matrix[0].percentFunded).toBe(80);

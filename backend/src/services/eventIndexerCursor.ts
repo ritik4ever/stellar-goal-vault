@@ -43,7 +43,8 @@ export function getIndexerCursor(): IndexerCursor {
   try {
     const db = getDb();
     const row = db.prepare(`SELECT value FROM kv_store WHERE key = ?`).get(CURSOR_KEY) as
-      { value: string } | undefined;
+      | { value: string }
+      | undefined;
 
     if (row && row.value) {
       const parsed = JSON.parse(row.value);
@@ -54,8 +55,9 @@ export function getIndexerCursor(): IndexerCursor {
     }
 
     // Fallback to legacy single ledger key
-    const legacyRow = db.prepare(`SELECT value FROM kv_store WHERE key = ?`).get(LEGACY_LEDGER_KEY) as
-      { value: string } | undefined;
+    const legacyRow = db
+      .prepare(`SELECT value FROM kv_store WHERE key = ?`)
+      .get(LEGACY_LEDGER_KEY) as { value: string } | undefined;
 
     if (legacyRow && legacyRow.value) {
       return {
@@ -80,16 +82,20 @@ export function getIndexerCursor(): IndexerCursor {
  */
 export function writeIndexerCursor(db: SQLiteDatabase, cursor: IndexerCursor): void {
   // 1. Update compound cursor
-  db.prepare(`
+  db.prepare(
+    `
     INSERT INTO kv_store (key, value) VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
-  `).run(CURSOR_KEY, JSON.stringify(cursor));
+  `,
+  ).run(CURSOR_KEY, JSON.stringify(cursor));
 
   // 2. Sync legacy key so older components continue to function
-  db.prepare(`
+  db.prepare(
+    `
     INSERT INTO kv_store (key, value) VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
-  `).run(LEGACY_LEDGER_KEY, String(cursor.ledger));
+  `,
+  ).run(LEGACY_LEDGER_KEY, String(cursor.ledger));
 }
 
 /**

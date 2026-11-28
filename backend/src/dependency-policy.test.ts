@@ -281,6 +281,11 @@ describe('Dependency policy — no dangerous install flags in scripts', () => {
     const scripts = (manifest.scripts ?? {}) as Record<string, string>;
     for (const flag of DANGEROUS_FLAGS) {
       for (const [scriptName, command] of Object.entries(scripts)) {
+        // These flags only matter when installing dependencies. Other commands
+        // (e.g. `seed --force`) legitimately use them for unrelated purposes.
+        if (!command.includes('npm ci') && !command.includes('npm install')) {
+          continue;
+        }
         expect(
           command,
           `${label} script "${scriptName}" contains dangerous flag "${flag}"`,
@@ -522,7 +527,7 @@ describe('Dependency policy — CI audit level cannot be weakened to moderate', 
     // Extract the block for the dedicated audit step (not the supply-chain step)
     const stepStart = raw.indexOf('Audit backend dependencies');
     expect(stepStart, '"Audit backend dependencies" step not found in ci.yml').toBeGreaterThan(-1);
-    const stepBlock = raw.slice(stepStart, stepStart + 300);
+    const stepBlock = raw.slice(stepStart, raw.indexOf('- name:', stepStart + 1));
     expect(stepBlock).toMatch(/--audit-level[=\s]+(?:high|critical)/);
     expect(stepBlock).not.toMatch(/--audit-level[=\s]+(?:none|low|moderate)/);
   });
