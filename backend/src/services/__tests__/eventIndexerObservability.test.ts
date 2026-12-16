@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initDb, resetDbForTests } from '../db';
 
-const logInfoMock = vi.fn();
-const logErrorMock = vi.fn();
+// Hoisted so the '../../logger' mock factory can reference the mocks while
+// statically imported modules (the db chain) are still being evaluated.
+const { logInfoMock, logErrorMock } = vi.hoisted(() => ({
+  logInfoMock: vi.fn(),
+  logErrorMock: vi.fn(),
+}));
 
 vi.mock('../../logger', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../logger')>();

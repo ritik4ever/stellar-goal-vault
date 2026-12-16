@@ -23,6 +23,13 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type { SQLiteDatabase } from '../services/db';
+import {
+  logSchemaMigrationCommitted,
+  logSchemaMigrationPending,
+  logSchemaMigrationRejected,
+  resolveSchemaUpgradeReference,
+  type SchemaUpgradeReference,
+} from './schemaUpgradeObservability';
 
 type MigrationDatabase = SQLiteDatabase;
 
@@ -141,6 +148,14 @@ export function getAppliedMigrations(database: MigrationDatabase): AppliedMigrat
     .all() as AppliedMigration[];
 }
 
+/** True when the runner's bookkeeping table already exists on this database. */
+export function hasSchemaMigrationsTable(database: MigrationDatabase): boolean {
+  const row = database
+    .prepare(`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(MIGRATIONS_TABLE);
+  return row !== undefined;
+}
+
 /** Highest applied migration version, or 0 for an unmigrated database. */
 export function getSchemaVersion(database: MigrationDatabase): number {
   const applied = getAppliedMigrations(database);
@@ -154,6 +169,122 @@ function recordMigration(database: MigrationDatabase, migration: Migration): voi
        VALUES (?, ?, ?, ?)`,
     )
     .run(migration.version, migration.name, migration.checksum, Date.now());
+}
+
+interface CreatedObject {
+  kind: 'table' | 'index' | 'trigger' | 'column';
+  name: string;
+  table?: string;
+}
+
+function stripIdentifierQuotes(identifier: string): string {
+  return identifier.replace(/^["'`[]+|["'`]+$/g, '');
+}
+
+const CREATE_TABLE_RE = /CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[\w]+)/gi;
+const CREATE_INDEX_RE = /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[\w]+)/gi;
+const CREATE_TRIGGER_RE = /CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[\w]+)/gi;
+const ADD_COLUMN_RE = /ALTER\s+TABLE\s+(["'`[\w]+)\s+ADD\s+COLUMN\s+(["'`[\w]+)/gi;
+
+/**
+ * Schema objects an up script creates: tables (including virtual tables),
+ * named indexes, triggers, and columns added with ALTER TABLE. Used only to
+ * recognize an interrupted migration's already-persisted objects; it never
+ * decides what a migration is allowed to contain.
+ */
+export function objectsCreatedBy(upSql: string): CreatedObject[] {
+  const objects: CreatedObject[] = [];
+  const normalized = upSql.replace(/\r\n/g, '\n');
+
+  for (const re of [CREATE_TABLE_RE, CREATE_INDEX_RE, CREATE_TRIGGER_RE]) {
+    re.lastIndex = 0;
+    let match = re.exec(normalized);
+    while (match) {
+      const kind =
+        re === CREATE_TABLE_RE ? 'table' : re === CREATE_INDEX_RE ? 'index' : 'trigger';
+      objects.push({ kind, name: stripIdentifierQuotes(match[1]) });
+      match = re.exec(normalized);
+    }
+  }
+
+  ADD_COLUMN_RE.lastIndex = 0;
+  let columnMatch = ADD_COLUMN_RE.exec(normalized);
+  while (columnMatch) {
+    objects.push({
+      kind: 'column',
+      table: stripIdentifierQuotes(columnMatch[1]),
+      name: stripIdentifierQuotes(columnMatch[2]),
+    });
+    columnMatch = ADD_COLUMN_RE.exec(normalized);
+  }
+
+  return objects;
+}
+
+function objectExists(database: MigrationDatabase, object: CreatedObject): boolean {
+  if (object.kind === 'column') {
+    const columns = database
+      .prepare(`PRAGMA table_info(${object.table})`)
+      .all() as Array<{ name: string }>;
+    return columns.some((column) => column.name === object.name);
+  }
+
+  const row = database
+    .prepare(
+      `SELECT 1 AS found FROM sqlite_master
+       WHERE type = ? AND name = ?`,
+    )
+    .get(object.kind, object.name);
+  return row !== undefined;
+}
+
+/**
+ * True when every object the migration's up script creates is already present.
+ * That is the persisted footprint of a migration whose `schema_migrations` row
+ * was never written: either an upgrade interrupted before the schema version
+ * advanced, or a database whose schema was brought to that state by other means
+ * (for example the event indexer creating `kv_store` before migration 006 ran).
+ *
+ * The runner then records the version instead of re-executing the script, so a
+ * rerun cannot fail on "table already exists", "duplicate column name", or
+ * "trigger/index already exists". Migrations that create no recognized objects
+ * are always executed normally.
+ */
+function isAlreadyEffectivelyApplied(
+  database: MigrationDatabase,
+  migration: Migration,
+): boolean {
+  const objects = objectsCreatedBy(migration.up);
+  if (objects.length === 0) {
+    return false;
+  }
+  return objects.every((object) => objectExists(database, object));
+}
+
+/** Versions that are not recorded yet but whose migrations still need to run. */
+export function pendingMigrationVersions(
+  database: MigrationDatabase,
+  migrations: Migration[] = loadMigrations(),
+): number[] {
+  const recorded = new Set(getAppliedMigrations(database).map((row) => row.version));
+  return migrations.filter((migration) => !recorded.has(migration.version)).map((m) => m.version);
+}
+
+/**
+ * Pending migration versions whose schema objects are already fully present,
+ * i.e. evidence that an earlier upgrade was interrupted before the schema
+ * version advanced (or that the objects were created outside the runner).
+ */
+export function unrecordedSchemaVersions(
+  database: MigrationDatabase,
+  migrations: Migration[] = loadMigrations(),
+): number[] {
+  const recorded = new Set(getAppliedMigrations(database).map((row) => row.version));
+  return migrations
+    .filter(
+      (migration) => !recorded.has(migration.version) && isAlreadyEffectivelyApplied(database, migration),
+    )
+    .map((migration) => migration.version);
 }
 
 function assertAppliedMatch(applied: AppliedMigration[], migrations: Migration[]): void {
@@ -205,17 +336,28 @@ export function applyPendingMigrations(
 
   const appliedVersions = new Set(applied.map((row) => row.version));
   const pending = migrations.filter((migration) => !appliedVersions.has(migration.version));
+  const reference: SchemaUpgradeReference = resolveSchemaUpgradeReference(database);
 
   for (const migration of pending) {
+    // A pending migration whose objects all exist is the residue of an
+    // interrupted upgrade: adopt it instead of re-running its DDL.
+    const recovery = isAlreadyEffectivelyApplied(database, migration);
+    logSchemaMigrationPending(migration, recovery, reference);
+
     database.transaction(() => {
       try {
-        database.exec(migration.up);
+        if (!recovery) {
+          database.exec(migration.up);
+        }
+        recordMigration(database, migration);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        logSchemaMigrationRejected(error, migration, reference);
         throw new Error(`Migration ${migration.version}_${migration.name} failed: ${message}`);
       }
-      recordMigration(database, migration);
     })();
+
+    logSchemaMigrationCommitted(migration, recovery, reference);
   }
 
   return pending.map((migration) => migration.version);

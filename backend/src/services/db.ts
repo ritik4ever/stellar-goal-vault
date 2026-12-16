@@ -4,9 +4,20 @@ import path from 'path';
 import {
   applyPendingMigrations,
   getAppliedMigrations,
+  getSchemaVersion,
+  hasSchemaMigrationsTable,
   loadMigrations,
   markMigrationsApplied,
+  pendingMigrationVersions,
+  unrecordedSchemaVersions,
 } from '../db/migrator';
+import {
+  logSchemaUpgradeCommitted,
+  logSchemaUpgradeInterrupted,
+  logSchemaUpgradePending,
+  logSchemaUpgradeRejected,
+  resolveSchemaUpgradeReference,
+} from '../db/schemaUpgradeObservability';
 import { isLegacyDatabase, LEGACY_BASELINE_VERSION, upgradeLegacySchema } from '../db/legacySchema';
 
 export type SQLiteDatabase = ReturnType<typeof Database>;
@@ -213,12 +224,64 @@ export function ensureCampaignsIntegrityConstraints(database: SQLiteDatabase = g
 }
 
 export function migrate(database: SQLiteDatabase = getDb()): void {
-  database.transaction(() => runMigrations(database))();
-}
-
-export function runMigrations(database: SQLiteDatabase): void {
   const migrations = loadMigrations();
 
+  // Observability snapshot taken before the bookkeeping table is ensured, so a
+  // database that never had migration history is reported as a legacy adoption
+  // rather than as an interrupted upgrade.
+  const reference = resolveSchemaUpgradeReference(database);
+  const legacyAdoption = !hasSchemaMigrationsTable(database) && isLegacyDatabase(database);
+  const schemaVersionBefore = getSchemaVersion(database);
+  const recordedBefore = new Set(getAppliedMigrations(database).map((row) => row.version));
+  const pendingVersions = pendingMigrationVersions(database, migrations);
+  const unrecordedVersions = legacyAdoption
+    ? []
+    : unrecordedSchemaVersions(database, migrations);
+
+  logSchemaUpgradePending({
+    schemaVersionBefore,
+    pendingVersions,
+    unrecordedVersions,
+    legacyAdoption,
+    ...reference,
+  });
+
+  if (unrecordedVersions.length > 0) {
+    logSchemaUpgradeInterrupted({
+      schemaVersionBefore,
+      unrecordedVersions,
+      ...reference,
+    });
+  }
+
+  try {
+    database.transaction(() => runMigrations(database, migrations))();
+
+    logSchemaUpgradeCommitted({
+      schemaVersionBefore,
+      schemaVersionAfter: getSchemaVersion(database),
+      appliedVersions: getAppliedMigrations(database)
+        .map((row) => row.version)
+        .filter((version) => !recordedBefore.has(version)),
+      recoveredFromInterruption: unrecordedVersions.length > 0,
+      legacyAdoption,
+      ...reference,
+    });
+  } catch (error) {
+    logSchemaUpgradeRejected(error, {
+      schemaVersionBefore,
+      pendingVersions,
+      legacyAdoption,
+      ...reference,
+    });
+    throw error;
+  }
+}
+
+export function runMigrations(
+  database: SQLiteDatabase,
+  migrations = loadMigrations(),
+): void {
   // Databases created before versioned migrations have tables but no history.
   // Bring them to the baseline schema once, then record 001..baseline as applied.
   if (getAppliedMigrations(database).length === 0 && isLegacyDatabase(database)) {
