@@ -387,6 +387,10 @@ const healthResponseSchema = z
       consecutiveFailures: z.number(),
       lagMs: z.number().nullable(),
     }),
+    requestId: z.string().openapi({
+      description: 'Per-request correlation ID, matching the X-Request-Id response header.',
+      example: '6f1c2a4e-3b7d-4f0e-9a2c-1d5e8b9f0a12',
+    }),
   })
   .openapi('HealthResponse');
 
@@ -433,6 +437,10 @@ const deepHealthResponseSchema = z
       })
       .partial(),
     pagination: healthPaginationSchema,
+    requestId: z.string().openapi({
+      description: 'Per-request correlation ID, matching the X-Request-Id response header.',
+      example: '6f1c2a4e-3b7d-4f0e-9a2c-1d5e8b9f0a12',
+    }),
   })
   .openapi('DeepHealthResponse');
 

@@ -43,8 +43,21 @@ Both endpoints return HTTP **200** when healthy and **503** when degraded.
     "heapUsed": 42598400,
     "heapTotal": 67108864,
     "external": 2097152
-  }
+  },
+  "requestId": "6f1c2a4e-3b7d-4f0e-9a2c-1d5e8b9f0a12"
 }
+```
+
+### Request tracing
+
+Both health endpoints echo a safe incoming `X-Request-Id` header or generate a UUID. The same
+ID is returned in the `X-Request-Id` header and the `requestId` JSON field, and is attached to
+the matching `health_check` (or `health_check_error`) structured log event. Use it to find the
+log line for a specific probe:
+
+```bash
+curl -sS -D - http://localhost:3001/api/health -H 'X-Request-Id: probe-123'
+journalctl -u stellar-goal-vault-backend | grep probe-123
 ```
 
 ### Normal signal ranges
@@ -76,6 +89,7 @@ Both endpoints return HTTP **200** when healthy and **503** when degraded.
     "heapTotal": 67108864,
     "external": 2097152
   },
+  "requestId": "6f1c2a4e-3b7d-4f0e-9a2c-1d5e8b9f0a12",
   "components": {
     "db":       { "status": "up",   "details": "SQLite database reachable" },
     "soroban":  { "status": "up",   "details": "Soroban RPC reachable" },
