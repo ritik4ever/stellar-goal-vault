@@ -295,10 +295,12 @@ Base URL:
   "database": {
     "status": "up",
     "reachable": true
-  }
+  },
+  "requestId": "6f1c2a4e-3b7d-4f0e-9a2c-1d5e8b9f0a12"
 }
 ```
 
+- `requestId` matches the `X-Request-Id` response header and structured logs
 - `status` is `ok` when the API and database probe succeed, otherwise `degraded`
 - `database.status` is `up` or `down` based on a lightweight SQLite reachability check
 

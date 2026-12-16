@@ -61,10 +61,12 @@ Basic liveness check. Returns service status and a lightweight database reachabi
     "isHealthy": true,
     "consecutiveFailures": 0,
     "lagMs": 1500
-  }
+  },
+  "requestId": "6f1c2a4e-3b7d-4f0e-9a2c-1d5e8b9f0a12"
 }
 ```
 
+- `requestId` matches the `X-Request-Id` response header and the `health_check` structured log, so one request can be traced across the response and backend logs.
 - `status` is `"ok"` when both the API and the database probe succeed, `"degraded"` otherwise.
 - `database.status` is `"up"` or `"down"` based on a lightweight SQLite reachability check.
 - `indexer` exposes the last successful update and freshness/lag for the background event indexer.
@@ -123,11 +125,13 @@ rather than clamped. Navigation metadata is returned under `pagination`:
     "totalPages": 1,
     "hasPreviousPage": false,
     "hasNextPage": false
-  }
+  },
+  "requestId": "6f1c2a4e-3b7d-4f0e-9a2c-1d5e8b9f0a12"
 }
 ```
 
-Returns `503` when `overall` is `"down"`. Invalid pagination parameters return `400 Bad Request`
+- `requestId` matches the `X-Request-Id` response header and the `health_check` structured log for this request.
+- Returns `503` when `overall` is `"down"`. Invalid pagination parameters return `400 Bad Request`
 with the standard error envelope. Unexpected failures return the standard error envelope
 `{ "success": false, "error": { "code": string, "message": string, "requestId": string } }`
 (status `500`) while logging structured context securely without exposing sensitive internals.

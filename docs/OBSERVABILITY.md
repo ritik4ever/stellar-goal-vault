@@ -29,8 +29,20 @@ The tests check presence and type only, never exact timestamps, durations or ids
 
 `service` (string), `status` (`ok` or `degraded`), `timestamp` (ISO string), `uptimeSeconds`
 (number), `database` (object: `status`, `reachable`, optional `error`), `indexer` (object —
-Soroban event indexer lag/freshness). Returns 503 when the database is unreachable or the
-indexer is failing/stale.
+Soroban event indexer lag/freshness), `requestId` (string). Returns 503 when the database is
+unreachable or the indexer is failing/stale.
+
+Both `GET /api/health` and `GET /api/health/deep` return the per-request `requestId` in the
+JSON body. It matches the `X-Request-Id` response header and the `requestId` field on the
+`health_check` structured log event. Health responses are not cached, so the ID always
+belongs to the current request.
+
+### `requestId` tracing
+
+`GET /api/health` and `GET /api/health/deep` echo a safe incoming `X-Request-Id` value or
+generate a UUID. The same value is set on the response header, included in the response
+body, and attached to the `health_check` (or `health_check_error`) log event. Request
+payloads and sensitive headers or query parameters are not logged with the health check.
 
 ### `indexer` fields (issue #1024)
 

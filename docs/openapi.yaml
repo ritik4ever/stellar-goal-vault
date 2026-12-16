@@ -1068,6 +1068,11 @@ components:
             - isHealthy
             - consecutiveFailures
             - lagMs
+        requestId:
+          type: string
+          description: Per-request correlation ID, matching the X-Request-Id response
+            header.
+          example: 6f1c2a4e-3b7d-4f0e-9a2c-1d5e8b9f0a12
       required:
         - service
         - status
@@ -1075,6 +1080,7 @@ components:
         - uptimeSeconds
         - database
         - indexer
+        - requestId
     HealthPagination:
       type: object
       properties:
@@ -1200,12 +1206,18 @@ components:
                 - details
         pagination:
           $ref: "#/components/schemas/HealthPagination"
+        requestId:
+          type: string
+          description: Per-request correlation ID, matching the X-Request-Id response
+            header.
+          example: 6f1c2a4e-3b7d-4f0e-9a2c-1d5e8b9f0a12
       required:
         - overall
         - timestamp
         - uptimeSeconds
         - components
         - pagination
+        - requestId
     ConfigResponse:
       type: object
       properties:

@@ -47,6 +47,7 @@ const HEALTH_FIELDS = {
   uptimeSeconds: 'number',
   database: 'object',
   indexer: 'object',
+  requestId: 'string',
 } as const;
 
 /** Keys of the nested `indexer` object on GET /api/health (issue #1024). */
@@ -160,6 +161,19 @@ async function findHttpRequestLog(
   return found as Record<string, unknown>;
 }
 
+async function mockHealthyIndexer(): Promise<void> {
+  vi.spyOn(await import('./services/eventIndexer'), 'getIndexerStatus').mockReturnValue({
+    lastSuccessfulPollTime: Date.now(),
+    lastKnownLedger: 42,
+    isHealthy: true,
+    consecutiveFailures: 0,
+    lagMs: 1000,
+    freshness: 'fresh',
+    staleLagMs: 300000,
+    freshLagMs: 30000,
+  });
+}
+
 describe('observability contract: success path', () => {
   it('GET /api/stats exposes every aggregate metric with the documented type', async () => {
     const response = await request(app).get('/api/stats');
@@ -169,10 +183,12 @@ describe('observability contract: success path', () => {
   });
 
   it('GET /api/health exposes status, uptime and database state', async () => {
+    await mockHealthyIndexer();
     const response = await request(app).get('/api/health');
 
     expect(response.status).toBe(200);
     assertContract('GET /api/health body', response.body, HEALTH_FIELDS);
+    expect(response.body.requestId).toBe(response.headers[REQUEST_ID_HEADER.toLowerCase()]);
     expect(response.body.status).toBe('ok');
     expect(response.body.uptimeSeconds).toBeGreaterThanOrEqual(0);
     expect(response.body.database).toMatchObject({
@@ -182,6 +198,7 @@ describe('observability contract: success path', () => {
   });
 
   it('emits an http_request log with request id, route, status and duration', async () => {
+    await mockHealthyIndexer();
     const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => undefined);
     const requestId = 'obs-contract-success';
 
