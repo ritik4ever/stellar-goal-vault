@@ -102,9 +102,14 @@ has no `schema_migrations` row, and no committed campaign, pledge, or event data
 is dropped or duplicated.
 
 Rerunning `migrate()` after an interruption is safe. Migrations already recorded
-are skipped, and the interrupted one is applied again from its start. Because its
-prior attempt rolled back, the rerun begins from a clean state and does not stack
-duplicate columns, indexes, or triggers. Migrations that create objects use
+are skipped. When the interruption left a migration's objects persisted without
+its `schema_migrations` row, the rerun detects that footprint and records the
+version instead of re-executing the script, so it cannot fail on "table already
+exists" or duplicate columns, indexes, or triggers; the rerun logs this as
+`schema_upgrade_interrupted` followed by a committed outcome with
+`recoveredFromInterruption: true` (see "Schema upgrade observability"). When
+nothing persisted, the interrupted migration is applied again from its start
+over the rolled-back state. Migrations that create objects use
 `IF NOT EXISTS`, and column additions run only when the column is absent. The
 legacy upgrade (`upgradeLegacySchema()`) follows the same rule: it is idempotent,
 so an interruption part-way through it can be recovered by rerunning startup.
@@ -267,4 +272,48 @@ campaign ID):
 | `campaign_transaction_committed` | `committed` | All writes committed atomically (`completedWrites` count included). |
 | `campaign_transaction_rejected` | `rejected` | Transaction threw and rolled back (`rolledBack: true`). Includes `failedAfterFirstWrite`, `completedWrites`, and `lastCompletedWrite` so operators can immediately identify when a subsequent write failed after an earlier write succeeded. |
 
-### Seed-workflo
+## Schema upgrade observability (SGV-2026-179)
+
+Schema upgrades run inside the campaign, pledge, and settlement flow: the runner
+rewrites cached campaign accounting, deduplicates pledge transaction hashes, and
+creates or repairs the indexer cursor store. `migrate()`
+(`src/services/db.ts`) therefore wraps the upgrade transaction in the same
+operator contract as campaign writes, and every line carries a redacted data
+reference — `campaignRef` for a campaign whose rows the upgrade may rewrite, or
+`cursorRef` plus the plain `cursorLedger` / `cursorEventIndex` when the indexer
+cursor store exists. Raw campaign ids and cursor payloads are never logged.
+
+| Event | Level | `outcome` | Meaning |
+| --- | --- | --- | --- |
+| `schema_upgrade_pending` | info | `pending` | Upgrade transaction starting. Carries `schemaVersionBefore`, `pendingVersions`, `unrecordedVersions`, and `legacyAdoption`. |
+| `schema_upgrade_interrupted` | warn | — | Schema objects exist whose migration versions are unrecorded: a previous upgrade was interrupted before the schema version advanced (`interruptedBeforeVersionAdvanced: true`). The rerun adopts them. |
+| `schema_upgrade_committed` | info | `committed` | Upgrade committed atomically. Carries `schemaVersionBefore`, `schemaVersionAfter`, the newly recorded `appliedVersions`, `recoveredFromInterruption`, and `legacyAdoption`. |
+| `schema_upgrade_rejected` | error | `rejected` | Upgrade threw and rolled back (`rolledBack: true`, `schemaVersionAfter` equals `schemaVersionBefore`). The schema version and committed campaign, pledge, and event data are unchanged. |
+
+Each migration inside the upgrade also emits its own outcome, so a rejected
+upgrade names the failing step: `schema_migration_pending`,
+`schema_migration_committed`, and `schema_migration_rejected` carry
+`migrationRef` (`version_name`), `version`, and `outcome`; committed lines add
+`recovery` and `skippedExecution`.
+
+### Interrupted upgrade recovery
+
+An interrupted upgrade is recovered, not replayed destructively. When every
+object a pending migration's up script creates (tables including virtual
+tables, named indexes, triggers, and columns added by `ALTER TABLE`) already
+exists, the runner records the version in `schema_migrations` without
+re-executing the script, logging that migration as `committed` with
+`recovery: true` and `skippedExecution: true`. This covers both a migration
+whose DDL committed without its bookkeeping row and the indexer creating
+`kv_store` before migration 006 runs. A migration with no recognizable objects,
+or with only some of them present, executes normally; its scripts must keep
+`IF NOT EXISTS`-style guards so a rerun stays idempotent. Persisted campaign,
+pledge, event, and cursor data is never dropped or duplicated by a recovery.
+A migration that both creates objects and rewrites rows must not depend on this
+path: keep data rewrites in startup invariants or in a migration whose up script
+creates no recognized objects, because recovery skips execution wholesale.
+
+Regression coverage lives in `src/db/schemaUpgradeObservability.test.ts`
+(outcome events, redacted campaign and cursor references, interrupted
+campaign and cursor migrations) and in `src/db/versionedMigrations.test.ts`
+(interrupted migration recovery). Both must stay green when migrations change.

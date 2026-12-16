@@ -90,6 +90,17 @@ VALIDATION_ERROR` and the `details` array of `{ field, message }` issues.  This 
 validation failures filterable by `code == "VALIDATION_ERROR"` without parsing free-form
 messages.
 
+Database schema upgrades emit their own outcome events, because an upgrade can rewrite
+cached campaign accounting and the indexer cursor store. `schema_upgrade_pending`,
+`schema_upgrade_committed`, and `schema_upgrade_rejected` carry an `outcome` of
+`pending`, `committed`, or `rejected` plus the schema versions involved, so operators can
+distinguish an upgrade that is running from one that rolled back. Every line includes a
+redacted `campaignRef` or `cursorRef`, never a raw campaign id or cursor payload, and a
+`schema_upgrade_interrupted` warning marks an upgrade that was interrupted before the
+schema version advanced and is being recovered. See
+[`backend/src/services/DB_SCHEMA.md`](../backend/src/services/DB_SCHEMA.md) for the full field
+contract.
+
 ## Not covered
 
 Address fields (`address`, `creator`) are redacted by the logger, so the tests do not assert them.

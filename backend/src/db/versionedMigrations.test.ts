@@ -223,6 +223,9 @@ describe('Versioned SQL migrations', () => {
         'kv_store',
         'notifications',
         'pledges',
+        // Startup invariants (ensureSeedMetadataTable) add the seed marker tables.
+        'seed_markers',
+        'seed_metadata',
         'webhook_dead_letter_queue',
       ]);
       expect(schema.tables.campaigns).toEqual(

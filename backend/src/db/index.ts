@@ -7,4 +7,5 @@
 
 export * from '../services/db';
 export * from './migrator';
+export * from './schemaUpgradeObservability';
 export { LEGACY_BASELINE_VERSION } from './legacySchema';
