@@ -761,8 +761,16 @@ function App() {
           </div>
         </div>
         <p className="hero-copy">{t('app.description')}</p>
-        {actionError ? <p className="form-error">{actionError.message}</p> : null}
-        {actionMessage ? <p className="form-success">{actionMessage}</p> : null}
+        {actionError ? (
+          <p className="form-error" role="alert" aria-live="assertive">
+            {actionError.message}
+          </p>
+        ) : null}
+        {actionMessage ? (
+          <p className="form-success" role="status" aria-live="polite">
+            {actionMessage}
+          </p>
+        ) : null}
       </section>
 
       <section className="metric-grid animate-fade-in">
