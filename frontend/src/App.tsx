@@ -155,6 +155,7 @@ function App() {
   const activeSearchRef = useRef('');
   const activeSortRef = useRef<string>('newest');
   const activeOrderRef = useRef<string>('desc');
+  const campaignRequestRef = useRef(0);
   const [searchParams] = useSearchParams();
   const campaignParam = searchParams.get('campaign');
   const [issues, setIssues] = useState<OpenIssue[]>([]);
@@ -211,6 +212,7 @@ function App() {
     sort = activeSortRef.current,
     order = activeOrderRef.current,
   ): Promise<Awaited<ReturnType<typeof listCampaigns>>> {
+    const requestId = ++campaignRequestRef.current;
     const response = await listCampaigns({
       search: searchQuery,
       page,
@@ -218,6 +220,13 @@ function App() {
       sort,
       order,
     });
+
+    // A newer refresh/search may have superseded this page while it was in
+    // flight. Ignore the stale response so it cannot overwrite newer state or
+    // reintroduce rows from a previous pagination sequence.
+    if (requestId !== campaignRequestRef.current) {
+      return response;
+    }
 
     setCampaigns((current) =>
       append ? appendUniqueCampaigns(current, response.data) : response.data,
