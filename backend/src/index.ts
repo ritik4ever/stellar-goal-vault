@@ -414,6 +414,10 @@ export function filterCampaignList(
   });
 }
 
+function isTimeoutError(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === 'TimeoutError';
+}
+
 app.get('/api/health', (req: Request, res: Response, next: express.NextFunction) => {
   const start = process.hrtime();
   try {
@@ -430,6 +434,7 @@ app.get('/api/health', (req: Request, res: Response, next: express.NextFunction)
     logInfo('health_check', {
       operation: 'health_check_shallow',
       outcome: healthy ? 'success' : 'failure',
+      requestId: (req as RequestWithId).requestId,
       latency_ms: latencyMs,
       db_reachable: database.reachable,
       indexer_healthy: indexer.isHealthy,
@@ -487,12 +492,16 @@ app.get(
         sendValidationError(paginationResult.issues);
       }
 
-      const database = checkDbHealth();
+      const requestId = (req as RequestWithId).requestId;
       const hasContractId = !!config.contractId;
-      let sorobanHealthy = false;
 
-      try {
-        if (config.sorobanRpcUrl) {
+      // Probe the RPC first. DB and indexer state are read after the await so the
+      // whole response (components, overall, HTTP status) describes one moment,
+      // even when other requests or the DB change state during the probe.
+      let sorobanProbe: 'up' | 'rejected' | 'timeout' | 'error' | 'not_configured' = 'not_configured';
+      let sorobanHealthy = false;
+      if (config.sorobanRpcUrl) {
+        try {
           const response = await fetch(config.sorobanRpcUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -501,14 +510,20 @@ app.get(
               method: 'getHealth',
               id: 1,
             }),
-            signal: AbortSignal.timeout(5000),
+            signal: AbortSignal.timeout(config.sorobanHealthTimeoutMs),
           });
-          sorobanHealthy = response.ok || response.status < 500;
+          if (response.status >= 500) {
+            sorobanProbe = 'rejected';
+          } else {
+            sorobanProbe = 'up';
+            sorobanHealthy = true;
+          }
+        } catch (probeError) {
+          sorobanProbe = isTimeoutError(probeError) ? 'timeout' : 'error';
         }
-      } catch {
-        sorobanHealthy = false;
       }
 
+      const database = checkDbHealth();
       const indexer = getIndexerStatus();
       // Align overall with component.indexer.status (isHealthy includes freshness/lag).
       const allHealthy = database.reachable && hasContractId && sorobanHealthy && indexer.isHealthy;
@@ -519,9 +534,11 @@ app.get(
       logInfo('health_check', {
         operation: 'health_check_deep',
         outcome: allHealthy ? 'success' : 'failure',
+        requestId,
         latency_ms: latencyMs,
         db_reachable: database.reachable,
         soroban_healthy: sorobanHealthy,
+        soroban_probe: sorobanProbe,
         indexer_healthy: indexer.isHealthy,
         indexer_freshness: indexer.freshness,
         indexer_lag_ms: indexer.lagMs,
