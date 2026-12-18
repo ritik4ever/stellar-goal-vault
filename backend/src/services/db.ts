@@ -88,6 +88,79 @@ export function checkDbHealth(): {
   }
 }
 
+export interface DbProbeResult {
+  status: DbHealthStatus;
+  reachable: boolean;
+  error?: string;
+  /** Number of probe attempts made (1..attempts). */
+  attempts: number;
+  /** Why the probe stopped: a result, or a timeout on the final attempt. A final-attempt error is thrown. */
+  stoppedBy: 'result' | 'timeout';
+}
+
+/**
+ * Run a read-only DB probe with a per-attempt timeout and bounded retries (SGV-2026-097).
+ *
+ * - Each attempt is raced against `timeoutMs`. A timed-out attempt is retried, not waited on.
+ * - Gives up after `attempts` tries with status "down" and a clear `stoppedBy`.
+ * - Only read-only probes should be passed in. Retries are therefore safe: they do
+ *   not repeat any pledge, claim, refund, or on-chain side effect.
+ */
+export async function probeDbWithRetries(
+  probe: () => { status: DbHealthStatus; reachable: boolean; error?: string },
+  options: { attempts?: number; timeoutMs?: number; backoffMs?: number } = {},
+): Promise<DbProbeResult> {
+  const attempts = Math.max(1, options.attempts ?? 3);
+  const timeoutMs = Math.max(1, options.timeoutMs ?? 1_000);
+  const backoffMs = Math.max(0, options.backoffMs ?? 25);
+
+  let last: DbProbeResult = {
+    status: 'down',
+    reachable: false,
+    error: 'probe not run',
+    attempts: 0,
+    stoppedBy: 'timeout',
+  };
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    });
+    const outcome = await Promise.race([
+      Promise.resolve()
+        .then(probe)
+        .then((r) => ({ kind: 'ok' as const, r })),
+      timeout.then(() => ({ kind: 'timeout' as const })),
+    ]).catch((error: unknown) => ({
+      kind: 'error' as const,
+      error,
+    }));
+    if (timer) clearTimeout(timer);
+
+    if (outcome.kind === 'ok') {
+      return { ...outcome.r, attempts: attempt, stoppedBy: 'result' };
+    }
+    if (outcome.kind === 'error' && attempt === attempts) {
+      // Keep the original failure contract: an error on the final attempt propagates
+      // to the route's error handler (standard 500 envelope), it is not reported as "down".
+      throw outcome.error;
+    }
+    last = {
+      status: 'down',
+      reachable: false,
+      error: 'probe timed out',
+      attempts: attempt,
+      stoppedBy: 'timeout',
+    };
+    if (attempt < attempts && backoffMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, backoffMs * attempt));
+    }
+  }
+
+  return last;
+}
+
 export interface ContributorPledge {
   id: number;
   campaignId: string;
