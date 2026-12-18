@@ -3,6 +3,7 @@ import { getCampaignHistory, recordEvent, BlockchainMetadata } from './eventHist
 import { createNotification } from './notificationService';
 import { dispatchWebhook } from './webhookService';
 import { redactReference } from './indexerBackfill';
+import { withBoundedRetry } from './boundedRetry';
 import { logInfo, logError } from '../logger';
 import { config } from '../config';
 
@@ -996,34 +997,127 @@ export function getContributorSummary(campaignId: string): ContributorSummary[] 
 }
 
 /**
+ * Result of checking the denormalized `campaigns.pledged_amount` total
+ * against the sum of non-refunded pledge rows (issue #1443).
+ */
+export interface PledgeTotalsReconciliation {
+  campaignId: string;
+  storedPledgedAmount: number;
+  recomputedPledgedAmount: number;
+  driftCorrected: boolean;
+}
+
+/**
+ * Reconciles the denormalized `campaigns.pledged_amount` total with the
+ * pledges table, which is the source of truth.
+ *
+ * Pledge, refund, and on-chain reconciliation writes keep the two in step
+ * transactionally, but a mid-operation failure or a concurrent write can
+ * leave them disagreeing. This check runs inside a single transaction so the
+ * read-and-repair is atomic; when they agree it performs no write. Derived
+ * state (progress status, pledged total, contributor summaries) is computed
+ * from these values, so repairing the stored total keeps the campaign detail
+ * response consistent with stored state.
+ *
+ * @param campaignId - The campaign to verify.
+ * @returns The reconciliation outcome, or `undefined` when the campaign does
+ *          not exist.
+ */
+export function reconcileCampaignPledgeTotals(
+  campaignId: string,
+): PledgeTotalsReconciliation | undefined {
+  const db = getDb();
+  return db.transaction(() => {
+    const campaignRow = db
+      .prepare(`SELECT pledged_amount FROM campaigns WHERE id = ?`)
+      .get(campaignId) as { pledged_amount: number } | undefined;
+    if (!campaignRow) {
+      return undefined;
+    }
+
+    const pledgeRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM pledges
+         WHERE campaign_id = ? AND refunded_at IS NULL`,
+      )
+      .get(campaignId) as { total: number };
+
+    const storedPledgedAmount = round(campaignRow.pledged_amount);
+    const recomputedPledgedAmount = round(pledgeRow.total);
+    if (recomputedPledgedAmount === storedPledgedAmount) {
+      return {
+        campaignId,
+        storedPledgedAmount,
+        recomputedPledgedAmount,
+        driftCorrected: false,
+      };
+    }
+
+    db.prepare(`UPDATE campaigns SET pledged_amount = ? WHERE id = ?`).run(
+      recomputedPledgedAmount,
+      campaignId,
+    );
+
+    logInfo(
+      'campaign_pledge_totals_reconciled',
+      {
+        campaignRef: redactReference(campaignId),
+        storedPledgedAmount,
+        recomputedPledgedAmount,
+      },
+      config.logLevel,
+    );
+
+    return {
+      campaignId,
+      storedPledgedAmount,
+      recomputedPledgedAmount,
+      driftCorrected: true,
+    };
+  })();
+}
+
+/**
  * Fetches a campaign enriched with its calculated progress, recent pledges, and event history.
+ *
+ * Before reading, the denormalized pledged total is reconciled against the
+ * pledges table so derived status and totals reflect stored state even after
+ * a partial failure or concurrent write (issue #1443). The whole read is
+ * wrapped in a bounded retry: transient `SQLITE_BUSY`/`SQLITE_LOCKED` errors
+ * are retried a few times, and any other failure stops immediately and
+ * propagates (issue #1442).
  *
  * @param campaignId - The unique campaign identifier.
  * @param pledgePreviewLimit - Maximum number of recent pledges to include (default: 5).
  * @returns The enriched campaign object, or `undefined` if the campaign does not exist.
  */
 export function getCampaignWithProgress(campaignId: string, pledgePreviewLimit = 5) {
-  const campaign = getCampaign(campaignId);
-  if (!campaign) {
-    return undefined;
-  }
+  return withBoundedRetry(() => {
+    reconcileCampaignPledgeTotals(campaignId);
 
-  // Incremental/bounded detail: fetch only preview pledges via LIMIT in SQL, not full scan+slice.
-  // History is loaded incrementally via GET /api/campaigns/:id/history, so omit it here.
-  const db = getDb();
-  const previewRows = db
-    .prepare(
-      `SELECT * FROM pledges WHERE campaign_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
-    )
-    .all(campaignId, pledgePreviewLimit) as PledgeRow[];
-  const previewPledges = previewRows.map(rowToPledge);
+    const campaign = getCampaign(campaignId);
+    if (!campaign) {
+      return undefined;
+    }
 
-  return {
-    ...campaign,
-    progress: calculateProgress(campaign),
-    pledges: previewPledges,
-    history: [],
-  };
+    // Incremental/bounded detail: fetch only preview pledges via LIMIT in SQL, not full scan+slice.
+    // History is loaded incrementally via GET /api/campaigns/:id/history, so omit it here.
+    const db = getDb();
+    const previewRows = db
+      .prepare(
+        `SELECT * FROM pledges WHERE campaign_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+      )
+      .all(campaignId, pledgePreviewLimit) as PledgeRow[];
+    const previewPledges = previewRows.map(rowToPledge);
+
+    return {
+      ...campaign,
+      progress: calculateProgress(campaign),
+      pledges: previewPledges,
+      history: [],
+    };
+  });
 }
 
 /**
@@ -1270,6 +1364,15 @@ export function addPledge(campaignId: string, input: PledgeInput): CampaignRecor
     { immediate: true },
   );
 
+  // Post-commit consistency pass (issue #1448): the pledge row, the
+  // denormalized pledged_amount, and the event were written atomically, but
+  // drift left by an earlier partial failure could still exist. Reconciling
+  // the stored total against the pledges table keeps the response, the
+  // stored state, and the remaining allowance (targetAmount - pledgedAmount
+  // and the contributor cap remainder) in agreement — the repair is
+  // idempotent, so concurrent or retried pledges cannot duplicate effects.
+  reconcileCampaignPledgeTotals(campaignId);
+
   return getCampaign(campaignId)!;
 }
 
@@ -1497,6 +1600,13 @@ export function reconcileOnChainPledge(
     },
     { immediate: true },
   );
+
+  // Same post-commit consistency pass as addPledge (issue #1448): verify the
+  // stored pledged total against the pledges table so the response reflects
+  // the reconciled state even if earlier drift existed.
+  if (insertedNewPledge) {
+    reconcileCampaignPledgeTotals(campaignId);
+  }
 
   return {
     campaign: getCampaign(campaignId)!,

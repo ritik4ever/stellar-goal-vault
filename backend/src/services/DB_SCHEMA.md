@@ -168,6 +168,24 @@ Known limit: the RPC returns at most 200 events per request. If one ledger holds
 more than 200 events for the contract, polling from that ledger cannot reach the
 rest, because the request has no pagination token yet.
 
+## Campaign detail read consistency
+
+`getCampaignWithProgress()` (`campaignStore.ts`) backs
+`GET /api/campaigns/:id`. Before reading it calls
+`reconcileCampaignPledgeTotals()`, which verifies the cached
+`campaigns.pledged_amount` against `SUM(amount)` of non-refunded `pledges`
+rows inside one transaction and repairs any drift. Derived state —
+`progress.status`, `pledgedAmount`, `pledgeCount`, and the pledge preview —
+is therefore computed from values that agree with the pledges table even
+after a partial write failure or a concurrent request (issue #1443).
+
+The whole detail read is wrapped in `withBoundedRetry()`
+(`services/boundedRetry.ts`): transient `SQLITE_BUSY`/`SQLITE_LOCKED` errors
+are retried up to 3 times with a short linear backoff, while any other
+failure stops immediately and surfaces as the route's generic 500. Retries
+are read-only plus the idempotent total repair, so they cannot duplicate
+pledge, claim, refund, or on-chain side effects (issue #1442).
+
 ## Pledge write boundary
 
 `addPledge()` (`campaignStore.ts`) writes three things in one
@@ -184,6 +202,15 @@ funding cap, the contributor limit and the campaign state are re-checked inside
 the transaction, so a pledge that loses a race writes nothing. A retry after a
 failure therefore commits exactly once, and a pledge that was rolled back leaves
 nothing to duplicate.
+
+After the transaction commits, `addPledge()` also runs
+`reconcileCampaignPledgeTotals()` (see "Campaign detail read consistency"):
+the stored `pledged_amount` is verified against the pledges table and any
+pre-existing drift is repaired before the updated campaign is returned, so
+the response, stored state, and remaining allowance (campaign and
+per-contributor) agree even after an earlier partial failure or a concurrent
+request (issue #1448). The repair is idempotent and writes nothing when the
+totals already agree.
 
 Databases created before versioned migrations keep this behaviour after the
 upgrade. Existing pledges and totals are untouched (old pledges keep `NULL`
