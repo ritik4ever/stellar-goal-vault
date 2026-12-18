@@ -68,6 +68,7 @@ export const config = {
       {} as Record<string, string>,
     ),
   defaultMaxPerContributor: parseInteger(process.env.DEFAULT_MAX_PER_CONTRIBUTOR, 0),
+  sorobanHealthTimeoutMs: parseInteger(process.env.SOROBAN_HEALTH_TIMEOUT_MS, 5_000),
   keepAliveTimeoutMs: parseInteger(process.env.KEEP_ALIVE_TIMEOUT_MS, 65_000),
   headersTimeoutMs: parseInteger(process.env.HEADERS_TIMEOUT_MS, 66_000),
 };
