@@ -651,6 +651,32 @@ export interface LeaderboardEntry {
 const MAX_CAMPAIGN_DURATION_SECONDS = 60 * 60 * 24 * 180;
 
 /**
+ * Validates the scalar boundaries for campaign creation before any database
+ * work begins. Keeping this at the service boundary gives API callers a
+ * stable, non-mutating failure for malformed values (including NaN/Infinity).
+ */
+export function validateCampaignCreationBoundary(
+  input: Pick<CampaignInput, 'targetAmount' | 'deadline'>,
+  now = nowInSeconds(),
+): void {
+  if (!Number.isFinite(input.targetAmount) || input.targetAmount <= 0) {
+    throw toServiceError('Target amount must be a finite positive number.', 400, 'INVALID_INPUT');
+  }
+
+  if (!Number.isFinite(input.deadline) || input.deadline <= now) {
+    throw toServiceError('Campaign deadline must be in the future.', 400, 'INVALID_INPUT');
+  }
+
+  if (input.deadline - now > MAX_CAMPAIGN_DURATION_SECONDS) {
+    throw toServiceError(
+      `Campaign duration exceeds maximum of ${MAX_CAMPAIGN_DURATION_SECONDS} seconds.`,
+      400,
+      'MAX_CAMPAIGN_DURATION_EXCEEDED',
+    );
+  }
+}
+
+/**
  * Retrieves a paginated, filtered list of campaigns from the database.
  *
  * Results are always ordered by the requested sort field plus a deterministic
@@ -1011,13 +1037,7 @@ export function getCampaignWithProgress(campaignId: string, pledgePreviewLimit =
 export function createCampaign(input: CampaignInput): CampaignRecord {
   const db = getDb();
   const now = nowInSeconds();
-  if (input.deadline - now > MAX_CAMPAIGN_DURATION_SECONDS) {
-    throw toServiceError(
-      `Campaign duration exceeds maximum of ${MAX_CAMPAIGN_DURATION_SECONDS} seconds.`,
-      400,
-      'MAX_CAMPAIGN_DURATION_EXCEEDED',
-    );
-  }
+  validateCampaignCreationBoundary(input, now);
 
   const acceptedTokens = input.acceptedTokens
     ? input.acceptedTokens.map((code) => code.trim().toUpperCase())
