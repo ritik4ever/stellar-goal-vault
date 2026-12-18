@@ -221,6 +221,46 @@ Limits:
 - The cache key format changed when the contributor scope was added, so a key
   stored before the upgrade is not matched afterwards.
 
+## On-chain pledge reconciliation consistency
+
+`reconcileOnChainPledge()` links one local `pledges` row to a verified chain
+transaction inside the same immediate transaction that updates
+`campaigns.pledged_amount` and records the `pledged` event. The
+`idx_pledges_transaction_hash` unique partial index plus `INSERT OR IGNORE`
+make the write idempotent: a repeated submission of the same
+`transactionHash` (retry after a lost response, indexer re-poll, or a
+concurrent request) finds the existing row and returns `existing: true`
+(HTTP 200) without a second pledge, event, notification, or total change. A
+hash already bound to a different campaign is refused with 409
+`TRANSACTION_HASH_CONFLICT`. A failed attempt writes nothing, so a corrected
+retry commits exactly once.
+
+## Claim consistency
+
+`reconcileOnChainClaim()` claims a funded campaign inside one transaction.
+The `claimed_at` write is guarded (`WHERE claimed_at IS NULL`) and re-checked
+inside the transaction, so of two concurrent creator claim requests exactly
+one commits; the loser rolls back with 409 `CAMPAIGN_ALREADY_CLAIMED` and no
+second `claimed` event. The claim boundary is strict: `canClaim` requires the
+current time to be strictly after `deadline * 1000` and
+`pledged_amount >= target_amount`, so a campaign funded exactly at its
+deadline is not claimable at that instant and is claimable one millisecond
+later.
+
+## Soroban RPC retry
+
+`fetchSorobanEvents()` in `eventIndexer.ts` retries the `getEvents`
+confirmation lookup a bounded number of times (`SOROBAN_RPC_MAX_ATTEMPTS`,
+default 3, delay `SOROBAN_RPC_RETRY_DELAY_MS` per attempt, default 500 ms)
+when the failure is transient: client timeouts (`ECONNABORTED`,
+`ETIMEDOUT`), network errors, or HTTP 429/5xx — logged as
+`soroban_rpc_retry`. Client errors (4xx) and malformed responses stop
+immediately. When attempts are exhausted the error propagates to the
+scheduler's exponential backoff as the clear stop. The lookup is read-only
+and the indexer cursor only advances after events are persisted, so a retry
+or a later re-poll of the same ledger range cannot duplicate a pledge,
+claim, refund, or on-chain side effect.
+
 ## Index Strategy
 
 Indexes are added based on concrete query plans for common read/write patterns.

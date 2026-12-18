@@ -94,42 +94,109 @@ export interface SorobanEvent {
   [key: string]: unknown;
 }
 
+/**
+ * Bounded retries for the Soroban `getEvents` confirmation lookup (issue
+ * #1452). The pledge may already be confirmed on-chain while the RPC read
+ * times out, so a transient failure is retried a few times inside the poll
+ * before the error propagates to the scheduler's exponential backoff — the
+ * clear stop. The lookup is read-only and the cursor only advances after
+ * events are persisted, so retries can never duplicate a pledge, claim,
+ * refund, or on-chain side effect.
+ */
+const RPC_MAX_ATTEMPTS = Math.max(1, Number(process.env.SOROBAN_RPC_MAX_ATTEMPTS ?? 3));
+const RPC_RETRY_DELAY_MS = Math.max(0, Number(process.env.SOROBAN_RPC_RETRY_DELAY_MS ?? 500));
+
+/**
+ * Retryable RPC failures: client-side timeouts, network-level errors, and
+ * server-side 429/5xx responses. Client errors (4xx) and malformed-response
+ * errors are permanent for this request and stop immediately.
+ */
+export function isRetryableRpcError(error: unknown): boolean {
+  const candidate = error as {
+    code?: unknown;
+    response?: { status?: unknown };
+  } | null;
+  const code = typeof candidate?.code === 'string' ? candidate.code : '';
+  if (
+    code === 'ECONNABORTED' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET' ||
+    code === 'ECONNREFUSED' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ENOTFOUND' ||
+    code === 'ERR_NETWORK'
+  ) {
+    return true;
+  }
+  const status = candidate?.response?.status;
+  return typeof status === 'number' && (status === 429 || status >= 500);
+}
+
+function rpcRetryDelay(attempt: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, RPC_RETRY_DELAY_MS * attempt));
+}
+
 async function fetchSorobanEvents(
   startLedger: number,
 ): Promise<{ events: SorobanEvent[]; latestLedger: number }> {
   if (!CONTRACT_ID) return { events: [], latestLedger: 0 };
-  const res = await axios.post(
-    SOROBAN_RPC_URL,
-    {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'getEvents',
-      params: {
-        contractIds: [CONTRACT_ID],
-        startLedger,
-        filters: [],
-        limit: 200,
-      },
-    },
-    { headers: { 'Content-Type': 'application/json' }, timeout: 10_000 },
-  );
 
-  // Treat an incomplete response as a failed poll, not as "no events": moving
-  // on quietly would skip every event the page was supposed to contain.
-  const result = res.data?.result;
-  if (result == null || typeof result !== 'object') {
-    throw new Error('soroban getEvents: malformed RPC response');
-  }
-  const latestLedger = Number(result.latestLedger);
-  if (!Number.isFinite(latestLedger)) {
-    throw new Error('soroban getEvents: response is missing latestLedger');
-  }
-  lastKnownLedger = latestLedger;
+  for (let attempt = 1; attempt <= RPC_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const res = await axios.post(
+        SOROBAN_RPC_URL,
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'getEvents',
+          params: {
+            contractIds: [CONTRACT_ID],
+            startLedger,
+            filters: [],
+            limit: 200,
+          },
+        },
+        { headers: { 'Content-Type': 'application/json' }, timeout: 10_000 },
+      );
 
-  if (Array.isArray(result.events)) {
-    return { events: result.events as SorobanEvent[], latestLedger };
+      // Treat an incomplete response as a failed poll, not as "no events": moving
+      // on quietly would skip every event the page was supposed to contain.
+      const result = res.data?.result;
+      if (result == null || typeof result !== 'object') {
+        throw new Error('soroban getEvents: malformed RPC response');
+      }
+      const latestLedger = Number(result.latestLedger);
+      if (!Number.isFinite(latestLedger)) {
+        throw new Error('soroban getEvents: response is missing latestLedger');
+      }
+      lastKnownLedger = latestLedger;
+
+      if (Array.isArray(result.events)) {
+        return { events: result.events as SorobanEvent[], latestLedger };
+      }
+      return { events: [], latestLedger };
+    } catch (error) {
+      if (attempt === RPC_MAX_ATTEMPTS || !isRetryableRpcError(error)) {
+        throw error;
+      }
+      logInfo(
+        'soroban_rpc_retry',
+        {
+          message: `Soroban getEvents attempt ${attempt}/${RPC_MAX_ATTEMPTS} failed; retrying.`,
+          rpcMethod: 'getEvents',
+          startLedger,
+          attempt,
+          maxAttempts: RPC_MAX_ATTEMPTS,
+          reason: error instanceof Error ? error.message : String(error),
+        },
+        config.logLevel,
+      );
+      await rpcRetryDelay(attempt);
+    }
   }
-  return { events: [], latestLedger };
+
+  // Unreachable: the loop either returns or throws.
+  throw new Error('soroban getEvents: exhausted retries');
 }
 
 // ---------------------------------------------------------------------------
