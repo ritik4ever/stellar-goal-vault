@@ -203,6 +203,15 @@ the transaction, so a pledge that loses a race writes nothing. A retry after a
 failure therefore commits exactly once, and a pledge that was rolled back leaves
 nothing to duplicate.
 
+After the transaction commits, `addPledge()` also runs
+`reconcileCampaignPledgeTotals()` (see "Campaign detail read consistency"):
+the stored `pledged_amount` is verified against the pledges table and any
+pre-existing drift is repaired before the updated campaign is returned, so
+the response, stored state, and remaining allowance (campaign and
+per-contributor) agree even after an earlier partial failure or a concurrent
+request (issue #1448). The repair is idempotent and writes nothing when the
+totals already agree.
+
 Databases created before versioned migrations keep this behaviour after the
 upgrade. Existing pledges and totals are untouched (old pledges keep `NULL`
 `transaction_hash`), and the first new pledge on an upgraded database commits the

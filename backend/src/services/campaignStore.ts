@@ -1364,6 +1364,15 @@ export function addPledge(campaignId: string, input: PledgeInput): CampaignRecor
     { immediate: true },
   );
 
+  // Post-commit consistency pass (issue #1448): the pledge row, the
+  // denormalized pledged_amount, and the event were written atomically, but
+  // drift left by an earlier partial failure could still exist. Reconciling
+  // the stored total against the pledges table keeps the response, the
+  // stored state, and the remaining allowance (targetAmount - pledgedAmount
+  // and the contributor cap remainder) in agreement — the repair is
+  // idempotent, so concurrent or retried pledges cannot duplicate effects.
+  reconcileCampaignPledgeTotals(campaignId);
+
   return getCampaign(campaignId)!;
 }
 
@@ -1591,6 +1600,13 @@ export function reconcileOnChainPledge(
     },
     { immediate: true },
   );
+
+  // Same post-commit consistency pass as addPledge (issue #1448): verify the
+  // stored pledged total against the pledges table so the response reflects
+  // the reconciled state even if earlier drift existed.
+  if (insertedNewPledge) {
+    reconcileCampaignPledgeTotals(campaignId);
+  }
 
   return {
     campaign: getCampaign(campaignId)!,
