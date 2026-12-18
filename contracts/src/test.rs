@@ -6459,4 +6459,139 @@ mod tests {
             "a rejected pre-deadline claim must not emit any events"
         );
     }
+
+    // ── SGV-2026-101: campaign creation boundaries ──────────────────────
+
+    #[test]
+    fn test_create_campaign_accepts_minimum_valid_target() {
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &creator, 1);
+        let client = deploy_contract(&env);
+
+        // Smallest positive target (1 stroop-equivalent unit) is the lower bound.
+        let campaign_id = client.create_campaign(
+            &creator,
+            &soroban_sdk::vec![&env, token.clone()],
+            &1_i128,
+            &(env.ledger().timestamp() + 1_000),
+            &String::from_str(&env, "minimum target"),
+            &0_i128,
+            &soroban_sdk::vec![&env],
+            &0_u32,
+        );
+
+        let campaign = client.get_campaign(&campaign_id);
+        assert_eq!(campaign.target_amount, 1);
+        assert_eq!(campaign.pledged_amount, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "target amount must be positive")]
+    fn test_create_campaign_rejects_zero_target_below_minimum() {
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &creator, 1);
+        let client = deploy_contract(&env);
+
+        client.create_campaign(
+            &creator,
+            &soroban_sdk::vec![&env, token.clone()],
+            &0_i128,
+            &(env.ledger().timestamp() + 1_000),
+            &String::from_str(&env, "zero target"),
+            &0_i128,
+            &soroban_sdk::vec![&env],
+            &0_u32,
+        );
+    }
+
+    #[test]
+    fn test_create_campaign_accepts_maximum_allowed_deadline() {
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &creator, 1_000);
+        let client = deploy_contract(&env);
+
+        let now = env.ledger().timestamp();
+        let max_deadline = now + crate::MAX_CAMPAIGN_DURATION_SECONDS;
+        let campaign_id = client.create_campaign(
+            &creator,
+            &soroban_sdk::vec![&env, token.clone()],
+            &1_000_i128,
+            &max_deadline,
+            &String::from_str(&env, "maximum deadline"),
+            &0_i128,
+            &soroban_sdk::vec![&env],
+            &0_u32,
+        );
+
+        // Exactly one campaign was initialized, with the exact asset list and deadline.
+        assert_eq!(client.get_next_campaign_id(), 1);
+        let campaign = client.get_campaign(&campaign_id);
+        assert_eq!(campaign.deadline, max_deadline);
+        assert_eq!(campaign.accepted_tokens, soroban_sdk::vec![&env, token.clone()]);
+        assert!(!campaign.claimed);
+        assert!(!campaign.canceled);
+    }
+
+    #[test]
+    #[should_panic(expected = "deadline exceeds maximum campaign duration")]
+    fn test_create_campaign_rejects_deadline_one_second_past_maximum() {
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &creator, 1_000);
+        let client = deploy_contract(&env);
+
+        let now = env.ledger().timestamp();
+        client.create_campaign(
+            &creator,
+            &soroban_sdk::vec![&env, token.clone()],
+            &1_000_i128,
+            &(now + crate::MAX_CAMPAIGN_DURATION_SECONDS + 1),
+            &String::from_str(&env, "past maximum deadline"),
+            &0_i128,
+            &soroban_sdk::vec![&env],
+            &0_u32,
+        );
+    }
+
+    #[test]
+    fn test_create_campaign_rejected_boundary_leaves_no_campaign() {
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &creator, 1_000);
+        let client = deploy_contract(&env);
+
+        let now = env.ledger().timestamp();
+        let result = crate::std::panic::catch_unwind(crate::std::panic::AssertUnwindSafe(|| {
+            client.create_campaign(
+                &creator,
+                &soroban_sdk::vec![&env, token.clone()],
+                &1_000_i128,
+                &(now + crate::MAX_CAMPAIGN_DURATION_SECONDS + 1),
+                &String::from_str(&env, "rejected"),
+                &0_i128,
+                &soroban_sdk::vec![&env],
+                &0_u32,
+            );
+        }));
+        assert!(result.is_err());
+        assert_eq!(client.get_next_campaign_id(), 0);
+    }
 }
