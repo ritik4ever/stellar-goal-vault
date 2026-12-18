@@ -611,7 +611,7 @@ impl StellarGoalVaultContract {
         // mutation, so an invalid request never mutates contract state and
         // always surfaces as a stable, deterministic panic.
         require_not_paused(&env);
-        creator.require_auth();
+        require_creator_auth(&env, &creator);
 
         // ── amounts ─────────────────────────────────────────────────────
         if target_amount <= 0 {
@@ -1651,6 +1651,15 @@ fn require_admin(env: &Env, caller: &Address) {
         .unwrap_or_else(|| panic!("not initialized"));
     if caller != &admin {
         panic!("caller is not admin");
+    }
+}
+
+/// Guards creator-owned entry points against unauthorised or nonsensical
+/// callers before any campaign state can be written.
+fn require_creator_auth(env: &Env, creator: &Address) {
+    creator.require_auth();
+    if creator == &env.current_contract_address() {
+        panic!("creator cannot be the campaign contract");
     }
 }
 
