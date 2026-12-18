@@ -1593,7 +1593,16 @@ function reconcileOnChainClaim(campaignId: string, input: ReconciledClaimInput):
   const db = getDb();
 
   runCampaignTransaction('reconcileOnChainClaim', campaignId, (tx) => {
-    db.prepare(`UPDATE campaigns SET claimed_at = ? WHERE id = ?`).run(claimedAt, campaignId);
+    // The claimed_at write is guarded so a claim that loses a race against a
+    // concurrent or retried claim writes nothing: the second UPDATE matches
+    // zero rows and the transaction rolls back before the event is recorded
+    // (issue #1457). The pre-transaction check above stays as the fast path.
+    const changes = db
+      .prepare(`UPDATE campaigns SET claimed_at = ? WHERE id = ? AND claimed_at IS NULL`)
+      .run(claimedAt, campaignId);
+    if (changes.changes === 0) {
+      throw toServiceError('Campaign already claimed.', 409, 'CAMPAIGN_ALREADY_CLAIMED');
+    }
     tx.recordWrite('campaigns_claimed_at_update');
 
     recordEvent(
