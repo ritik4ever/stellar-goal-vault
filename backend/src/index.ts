@@ -51,7 +51,7 @@ import {
   softDeleteCampaign,
   SortOrder,
 } from './services/campaignStore';
-import { checkDbHealth } from './services/db';
+import { checkDbHealth, probeDbWithRetries } from './services/db';
 import { getCampaignTimeline, listCampaignHistory } from './services/eventHistory';
 import { startEventIndexer, getIndexerStatus } from './services/eventIndexer';
 import { listNotifications, getUnreadCount, markAllRead } from './services/notificationService';
@@ -487,7 +487,8 @@ app.get(
         sendValidationError(paginationResult.issues);
       }
 
-      const database = checkDbHealth();
+      // Bounded, read-only probe: each attempt has a timeout and retries are capped (SGV-2026-097).
+      const database = await probeDbWithRetries(checkDbHealth, { attempts: 3, timeoutMs: 1_000 });
       const hasContractId = !!config.contractId;
       let sorobanHealthy = false;
 
