@@ -6459,4 +6459,141 @@ mod tests {
             "a rejected pre-deadline claim must not emit any events"
         );
     }
+
+    // ── SGV-2026-102 / 105 / 106: creation atomicity, regression, contribution boundary ──
+
+    #[test]
+    fn test_contribute_exact_remaining_target_settles_balances_exactly() {
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let contributor = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &contributor, 1_000);
+        let client = deploy_contract(&env);
+        let token_client = TokenClient::new(&env, &token);
+
+        let campaign_id = client.create_campaign(
+            &creator,
+            &soroban_sdk::vec![&env, token.clone()],
+            &1_000_i128,
+            &(env.ledger().timestamp() + 1_000),
+            &String::from_str(&env, "remaining target"),
+            &0_i128,
+            &soroban_sdk::vec![&env],
+            &0_u32,
+        );
+
+        client.contribute(&campaign_id, &contributor, &token, &600_i128);
+        // Remaining target is exactly 400.
+        client.contribute(&campaign_id, &contributor, &token, &400_i128);
+
+        let campaign = client.get_campaign(&campaign_id);
+        assert_eq!(campaign.pledged_amount, campaign.target_amount);
+        assert_eq!(campaign.pledged_amount, 1_000);
+        // Contributor balance and campaign total agree: 1_000 moved out, 1_000 held.
+        assert_eq!(token_client.balance(&contributor), 0);
+        assert_eq!(token_client.balance(&client.address), 1_000);
+    }
+
+    #[test]
+    fn test_create_campaign_without_creator_signature_leaves_no_partial_state() {
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &creator, 1_000);
+        let client = deploy_contract(&env);
+        let token_client = TokenClient::new(&env, &token);
+
+        // Setup above needed auth; drop it so the creator's signature is missing.
+        env.mock_auths(&[]);
+
+        let result = crate::std::panic::catch_unwind(crate::std::panic::AssertUnwindSafe(|| {
+            client.create_campaign(
+                &creator,
+                &soroban_sdk::vec![&env, token.clone()],
+                &1_000_i128,
+                &(env.ledger().timestamp() + 1_000),
+                &String::from_str(&env, "unauthorized"),
+                &0_i128,
+                &soroban_sdk::vec![&env],
+                &0_u32,
+            );
+        }));
+
+        assert!(result.is_err(), "unauthorized creation must fail");
+        assert_eq!(client.get_next_campaign_id(), 0);
+        assert_eq!(token_client.balance(&creator), 1_000);
+        assert_eq!(token_client.balance(&client.address), 0);
+        assert!(env.events().all().events().is_empty(), "rejected call must emit no event");
+    }
+
+    #[test]
+    fn test_contribute_without_contributor_signature_leaves_no_partial_pledge() {
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let contributor = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &contributor, 1_000);
+        let client = deploy_contract(&env);
+        let token_client = TokenClient::new(&env, &token);
+
+        let campaign_id = client.create_campaign(
+            &creator,
+            &soroban_sdk::vec![&env, token.clone()],
+            &1_000_i128,
+            &(env.ledger().timestamp() + 1_000),
+            &String::from_str(&env, "unsigned pledge"),
+            &0_i128,
+            &soroban_sdk::vec![&env],
+            &0_u32,
+        );
+
+        // Drop the mock so the contributor's signature is missing for this call.
+        env.mock_auths(&[]);
+        let result = crate::std::panic::catch_unwind(crate::std::panic::AssertUnwindSafe(|| {
+            client.contribute(&campaign_id, &contributor, &token, &300_i128);
+        }));
+
+        assert!(result.is_err(), "unsigned contribution must fail");
+        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 0);
+        assert_eq!(token_client.balance(&contributor), 1_000);
+        assert_eq!(token_client.balance(&client.address), 0);
+    }
+
+    #[test]
+    fn test_regression_minimum_target_and_maximum_deadline_initializes_one_campaign() {
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &creator, 1);
+        let client = deploy_contract(&env);
+
+        let max_deadline = env.ledger().timestamp() + crate::MAX_CAMPAIGN_DURATION_SECONDS;
+        let campaign_id = client.create_campaign(
+            &creator,
+            &soroban_sdk::vec![&env, token.clone()],
+            &1_i128,
+            &max_deadline,
+            &String::from_str(&env, "regression boundary"),
+            &0_i128,
+            &soroban_sdk::vec![&env],
+            &0_u32,
+        );
+
+        // Check events first: each later client call replaces the event log.
+        assert!(!env.events().all().events().is_empty(), "creation must emit an event");
+        assert_eq!(client.get_next_campaign_id(), 1);
+        let campaign = client.get_campaign(&campaign_id);
+        assert_eq!(campaign.target_amount, 1);
+        assert_eq!(campaign.deadline, max_deadline);
+        assert_eq!(campaign.accepted_tokens, soroban_sdk::vec![&env, token.clone()]);
+    }
 }
