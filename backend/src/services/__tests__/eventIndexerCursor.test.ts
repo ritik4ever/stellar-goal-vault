@@ -11,9 +11,11 @@ describe('Event indexer cursor compatibility, chain ordering, and restart replay
 
   it('reads legacy ledger cursor when compound cursor is not set', () => {
     const db = getDb();
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO kv_store (key, value) VALUES ('soroban_indexer_last_ledger', '12500')
-    `).run();
+    `,
+    ).run();
 
     const cursor = getIndexerCursor();
     expect(cursor).toEqual({ ledger: 12500, eventIndex: 0 });
@@ -28,7 +30,9 @@ describe('Event indexer cursor compatibility, chain ordering, and restart replay
     expect(cursor).toEqual({ ledger: 12501, eventIndex: 3 });
 
     // Verify legacy key was synced
-    const legacyRow = db.prepare(`SELECT value FROM kv_store WHERE key = 'soroban_indexer_last_ledger'`).get() as { value: string };
+    const legacyRow = db
+      .prepare(`SELECT value FROM kv_store WHERE key = 'soroban_indexer_last_ledger'`)
+      .get() as { value: string };
     expect(legacyRow.value).toBe('12501');
   });
 
@@ -42,7 +46,10 @@ describe('Event indexer cursor compatibility, chain ordering, and restart replay
     let currentCursor = getIndexerCursor();
 
     for (const ev of events) {
-      if (ev.ledger > currentCursor.ledger || (ev.ledger === currentCursor.ledger && ev.eventIndex > currentCursor.eventIndex)) {
+      if (
+        ev.ledger > currentCursor.ledger ||
+        (ev.ledger === currentCursor.ledger && ev.eventIndex > currentCursor.eventIndex)
+      ) {
         setIndexerCursor({ ledger: ev.ledger, eventIndex: ev.eventIndex });
         currentCursor = getIndexerCursor();
       }

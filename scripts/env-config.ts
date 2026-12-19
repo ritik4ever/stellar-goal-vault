@@ -66,7 +66,8 @@ export const ENVIRONMENT_CONFIG_INPUT_SPECS: readonly ConfigInputSpec[] = Object
     scope: 'shared',
     required: 'production',
     defaultValue: 'contracts/contract_id.txt (bindings) or empty in dev/test',
-    validation: '56-character Soroban contract strkey starting with C (base32); placeholders rejected',
+    validation:
+      '56-character Soroban contract strkey starting with C (base32); placeholders rejected',
   },
   {
     name: 'SOROBAN_RPC_URL',

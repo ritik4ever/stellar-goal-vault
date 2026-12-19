@@ -47,15 +47,14 @@ describe('Indexer backfill behavior and replay safety', () => {
     expect(result2.eventsProcessed).toBe(0); // 0 new events because they are deduplicated
 
     // Verify row count in DB
-    const count = (db.prepare('SELECT count(*) as count FROM campaign_events').get() as { count: number }).count;
+    const count = (
+      db.prepare('SELECT count(*) as count FROM campaign_events').get() as { count: number }
+    ).count;
     expect(count).toBe(2);
   });
 
   it('rejects invalid ledger boundary ranges cleanly', async () => {
-    const result = await runIndexerBackfill(
-      { startLedger: 200, endLedger: 100 },
-      async () => [],
-    );
+    const result = await runIndexerBackfill({ startLedger: 200, endLedger: 100 }, async () => []);
     expect(result.status).toBe('rejected');
     expect(result.reason).toContain('exceeds endLedger');
   });

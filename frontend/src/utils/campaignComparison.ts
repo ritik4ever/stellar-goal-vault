@@ -19,7 +19,10 @@ export interface CampaignComparisonRow {
   isLowestRemainingAmount: boolean;
 }
 
-export function toggleComparedCampaignId(currentIds: string[], candidateId: string): {
+export function toggleComparedCampaignId(
+  currentIds: string[],
+  candidateId: string,
+): {
   ids: string[];
   limitReached: boolean;
 } {
@@ -36,7 +39,9 @@ export function toggleComparedCampaignId(currentIds: string[], candidateId: stri
   return { ids: [...currentIds, cleanId], limitReached: false };
 }
 
-export function buildCampaignComparisonMatrix(campaigns: ComparableCampaign[]): CampaignComparisonRow[] {
+export function buildCampaignComparisonMatrix(
+  campaigns: ComparableCampaign[],
+): CampaignComparisonRow[] {
   const bounded = campaigns.slice(0, MAX_COMPARED_CAMPAIGNS);
   if (bounded.length === 0) {
     return [];
@@ -46,7 +51,8 @@ export function buildCampaignComparisonMatrix(campaigns: ComparableCampaign[]): 
     const pledged = Math.max(0, Number(c.pledgedAmount) || 0);
     const contributors = Math.max(0, Math.floor(Number(c.contributorsCount) || 0));
     const percentFunded = target > 0 ? Math.round((pledged / target) * 1000) / 10 : 0;
-    const averageContribution = contributors > 0 ? Math.round((pledged / contributors) * 100) / 100 : 0;
+    const averageContribution =
+      contributors > 0 ? Math.round((pledged / contributors) * 100) / 100 : 0;
     const remainingAmount = Math.max(0, Math.round((target - pledged) * 100) / 100);
     return {
       id: c.id,

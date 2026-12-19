@@ -116,9 +116,9 @@ describe('Environment and deployment config inputs (SGV-2026-196)', () => {
 
     expect(() => runWithContractId('YOUR_MAINNET_CONTRACT_ID')).toThrow(BindingsError);
     expect(() => runWithContractId('YOUR_MAINNET_CONTRACT_ID')).toThrow(/placeholder/i);
-    expect(() => runWithContractId('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')).toThrow(
-      /not a valid Soroban contract ID/i,
-    );
+    expect(() =>
+      runWithContractId('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
+    ).toThrow(/not a valid Soroban contract ID/i);
     expect(signTransaction).not.toHaveBeenCalled();
   });
 

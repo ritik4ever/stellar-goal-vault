@@ -248,10 +248,7 @@ describe('event indexer cursor: same-ledger ordering, restart recovery, outcomes
       expect(getIndexerCursor()).toEqual({ ledger: 500, eventIndex: 1 });
 
       db.exec(`DROP TRIGGER block_events`);
-      const retry = processSorobanEvents([
-        pledged(500, 2, 'tx-c'),
-        pledged(500, 3, 'tx-d'),
-      ]);
+      const retry = processSorobanEvents([pledged(500, 2, 'tx-c'), pledged(500, 3, 'tx-d')]);
       expect(retry.committed).toBe(2);
       expect(recordedEvents().map((e) => e.eventIndex)).toEqual([0, 1, 2, 3]);
     });

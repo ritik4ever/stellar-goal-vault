@@ -332,7 +332,6 @@ describe('Query parameter validation', () => {
     }
   });
 
-
   it('supports sortBy and order including percentFunded and remains stable with filters', () => {
     const { fixtures } = buildCampaignList();
 

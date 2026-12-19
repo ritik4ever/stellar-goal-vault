@@ -105,7 +105,9 @@ export async function installFreighterBridge(
     options.networkPassphrase !== undefined &&
     ![TESTNET_PASSPHRASE, MAINNET_PASSPHRASE].includes(options.networkPassphrase)
   ) {
-    throw new Error('Wallet fixture setup: networkPassphrase must select testnet or public network.');
+    throw new Error(
+      'Wallet fixture setup: networkPassphrase must select testnet or public network.',
+    );
   }
   if (options.sorobanRpcUrl !== undefined) {
     let url: URL;
@@ -206,10 +208,7 @@ export async function installFreighterBridge(
           );
         };
 
-        const record = (
-          type: string,
-          outcome?: BridgeEventLogEntry['outcome'],
-        ): void => {
+        const record = (type: string, outcome?: BridgeEventLogEntry['outcome']): void => {
           mock.log.push({ type, at: Date.now(), outcome });
         };
 
@@ -233,8 +232,7 @@ export async function installFreighterBridge(
 
           case 'REQUEST_NETWORK_DETAILS': {
             record('REQUEST_NETWORK_DETAILS');
-            const isTestnet =
-              mock.config.networkPassphrase === 'Test SDF Network ; September 2015';
+            const isTestnet = mock.config.networkPassphrase === 'Test SDF Network ; September 2015';
             respond({
               networkDetails: {
                 network: isTestnet ? 'TESTNET' : 'PUBLIC',

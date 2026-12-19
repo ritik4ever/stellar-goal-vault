@@ -55,9 +55,9 @@ describe('Soroban binding regeneration from a clean environment (SGV-2026-195)',
     const secondStamp = renderStamp(resolved.id);
     fs.writeFileSync(stampPath, secondStamp, 'utf8');
     expect(fs.readFileSync(stampPath, 'utf8')).toBe(firstStamp);
-    expect(checkBindingsDrift(fs.readFileSync(stampPath, 'utf8'), DEPLOYED_CONTRACT_ID).status).toBe(
-      'in-sync',
-    );
+    expect(
+      checkBindingsDrift(fs.readFileSync(stampPath, 'utf8'), DEPLOYED_CONTRACT_ID).status,
+    ).toBe('in-sync');
   });
 
   it('produces a CI-visible ABI drift result when generated types diverge from deployed contract ID', () => {

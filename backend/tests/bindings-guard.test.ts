@@ -200,7 +200,9 @@ describe('resolveNetworkConfig', () => {
 
   describe('Recovery Paths for Network Mismatches', () => {
     it('includes recovery message when unsupported network is provided', () => {
-      expect(() => resolveNetworkConfig({ network: 'bad-net' })).toThrow(/Recovery: set NETWORK to one of/);
+      expect(() => resolveNetworkConfig({ network: 'bad-net' })).toThrow(
+        /Recovery: set NETWORK to one of/,
+      );
     });
 
     it('includes recovery message when testnet has mainnet passphrase', () => {
@@ -229,7 +231,10 @@ describe('resolveNetworkConfig', () => {
 
     it('rejects futurenet with conflicting RPC URL and provides recovery path', () => {
       expect(() =>
-        resolveNetworkConfig({ network: 'futurenet', rpcUrl: 'https://soroban-testnet.stellar.org' }),
+        resolveNetworkConfig({
+          network: 'futurenet',
+          rpcUrl: 'https://soroban-testnet.stellar.org',
+        }),
       ).toThrow(/Recovery: unset RPC_URL to use the futurenet default/);
     });
 
@@ -300,7 +305,9 @@ describe('resolveDeploymentConfig', () => {
   });
 
   it('rejects placeholder SECRET_KEY with recovery path', () => {
-    expect(() => resolveDeploymentConfig({ secretKey: 'S...' })).toThrow(/Invalid SECRET_KEY format/);
+    expect(() => resolveDeploymentConfig({ secretKey: 'S...' })).toThrow(
+      /Invalid SECRET_KEY format/,
+    );
     expect(() => resolveDeploymentConfig({ secretKey: 'YOUR_SECRET_KEY' })).toThrow(
       /Recovery: provide a valid 56-character base32 secret key/,
     );
