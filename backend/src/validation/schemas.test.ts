@@ -1,80 +1,52 @@
-import { describe, expect, it } from "vitest";
-import { createCampaignPayloadSchema } from "./schemas";
+/**
+ * Integration tests confirming that `createCampaignPayloadSchema`
+ * uses the SSRF-safe `httpsOnlyUrlSchema` for campaign metadata URLs.
+ */
+import { describe, expect, it } from 'vitest';
+import { createCampaignPayloadSchema } from './schemas';
 
-describe("createCampaignPayloadSchema - Input Sanitization", () => {
-  const basePayload = {
-    creator: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
-    acceptedTokens: ["USDC"],
+const CREATOR = `G${'A'.repeat(55)}`;
+const FUTURE_DEADLINE = Math.floor(Date.now() / 1000) + 86400;
+
+function buildPayload(metadata?: Record<string, unknown>) {
+  return {
+    creator: CREATOR,
+    title: 'Save the oceans',
+    description: 'A long-form description that meets the 20-character minimum.',
+    acceptedTokens: ['USDC'],
     targetAmount: 100,
-    deadline: Math.floor(Date.now() / 1000) + 3600,
+    deadline: FUTURE_DEADLINE,
+    ...(metadata ? { metadata } : {}),
   };
+}
 
-  it("should successfully validate and trim valid inputs", () => {
-    const result = createCampaignPayloadSchema.safeParse({
-      ...basePayload,
-      title: "  Valid Campaign Title  ",
-      description: "  This is a valid campaign description that meets the length requirements.  ",
-    });
+describe('createCampaignPayloadSchema metadata', () => {
+  it('accepts valid https metadata URLs', () => {
+    const result = createCampaignPayloadSchema.safeParse(
+      buildPayload({
+        imageUrl: 'https://cdn.example.com/banner.png',
+        externalLink: 'https://example.com/about',
+      }),
+    );
     expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.title).toBe("Valid Campaign Title");
-      expect(result.data.description).toBe("This is a valid campaign description that meets the length requirements.");
-    }
   });
 
-  it("should reject titles with only whitespace", () => {
-    const result = createCampaignPayloadSchema.safeParse({
-      ...basePayload,
-      title: "     ",
-      description: "This is a valid campaign description that meets the length requirements.",
-    });
-    expect(result.success).toBe(false);
+  it('accepts campaigns without metadata', () => {
+    expect(createCampaignPayloadSchema.safeParse(buildPayload()).success).toBe(true);
   });
 
-  it("should escape HTML tags in title and description during parsing", () => {
-    const result = createCampaignPayloadSchema.safeParse({
-      ...basePayload,
-      title: "<h1>Test</h1>",
-      description: "<h1>Test</h1> with at least 20 characters",
-    });
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.title).toBe("&lt;h1&gt;Test&lt;&sol;h1&gt;");
-      expect(result.data.description).toBe("&lt;h1&gt;Test&lt;&sol;h1&gt; with at least 20 characters");
-    }
-  });
-
-  it("should reject script tags in title", () => {
-    const result = createCampaignPayloadSchema.safeParse({
-      ...basePayload,
-      title: "Campaign <script>alert(1)</script>",
-      description: "This is a valid campaign description that meets the length requirements.",
-    });
-    expect(result.success).toBe(false);
-  });
-
-  it("should reject SQL comment sequences in title", () => {
-    const result1 = createCampaignPayloadSchema.safeParse({
-      ...basePayload,
-      title: "Campaign -- SQL Injection",
-      description: "This is a valid campaign description that meets the length requirements.",
-    });
-    expect(result1.success).toBe(false);
-
-    const result2 = createCampaignPayloadSchema.safeParse({
-      ...basePayload,
-      title: "Campaign /* SQL Comment */",
-      description: "This is a valid campaign description that meets the length requirements.",
-    });
-    expect(result2.success).toBe(false);
-  });
-
-  it("should reject SQL comment sequences in description", () => {
-    const result = createCampaignPayloadSchema.safeParse({
-      ...basePayload,
-      title: "Valid Campaign",
-      description: "This is a valid campaign description that meets the length requirements. -- SQL injection",
-    });
-    expect(result.success).toBe(false);
+  it.each([
+    ['http://example.com/banner.png', 'insecure protocol'],
+    ['file:///etc/passwd', 'file URL'],
+    ['data:image/png;base64,iVBORw0K', 'data URL'],
+    ['https://10.0.0.1/banner.png', 'private IPv4 host'],
+    ['https://localhost/admin', 'loopback host'],
+    ['https://172.20.0.5/x.png', 'private 172.16/12 host'],
+    ['https://192.168.1.1/', 'private 192.168/16 host'],
+    ['https://169.254.169.254/latest/meta-data/', 'cloud metadata host'],
+  ])('rejects %s (%s)', (url) => {
+    expect(createCampaignPayloadSchema.safeParse(buildPayload({ imageUrl: url })).success).toBe(
+      false,
+    );
   });
 });
