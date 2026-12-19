@@ -93,6 +93,11 @@ Both endpoints return HTTP **200** when healthy and **503** when degraded.
 
 **What it means:** The SQLite probe (`SELECT 1`) threw an exception. The database file is either missing, locked, or the process lost its handle.
 
+On `/api/health/deep`, a `down` DB component means the probe failed 3 times in a row
+(1 s timeout per attempt, short backoff between attempts). A single transient
+`SQLITE_BUSY` is retried and does not show as `down`. The retries run only the
+read-only `SELECT 1` and write nothing (SGV-2026-097).
+
 **Diagnosis**
 
 ```bash

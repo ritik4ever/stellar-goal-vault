@@ -67,25 +67,49 @@ describe('probeDbWithRetries', () => {
     expect(calls).toBe(3);
   });
 
-  it('retries re-run only the read-only probe, not an external side effect', async () => {
-    let sideEffects = 0;
-    // The side effect is kept outside the probe, as it must be for retries to be safe.
-    const effect = () => {
-      sideEffects++;
-    };
-    effect();
-
+  it('retries a probe that reports down, as checkDbHealth does on a DB error', async () => {
     let calls = 0;
-    await probeDbWithRetries(
+    const result = await probeDbWithRetries(
       () => {
         calls++;
-        if (calls < 3) throw new Error('transient');
-        return UP;
+        return calls < 3 ? { status: 'down' as const, reachable: false, error: 'SQLITE_BUSY' } : UP;
       },
       { attempts: 3, timeoutMs: 1_000, backoffMs: 1 },
     );
 
     expect(calls).toBe(3);
-    expect(sideEffects).toBe(1);
+    expect(result).toMatchObject({ ...UP, attempts: 3, stoppedBy: 'result' });
+  });
+
+  it('returns the last down result after the cap without throwing', async () => {
+    let calls = 0;
+    const result = await probeDbWithRetries(
+      () => {
+        calls++;
+        return { status: 'down' as const, reachable: false, error: `locked #${calls}` };
+      },
+      { attempts: 3, timeoutMs: 1_000, backoffMs: 1 },
+    );
+
+    expect(calls).toBe(3);
+    expect(result).toEqual({
+      status: 'down',
+      reachable: false,
+      error: 'locked #3',
+      attempts: 3,
+      stoppedBy: 'result',
+    });
+  });
+
+  it('never makes more than the configured number of attempts', async () => {
+    let calls = 0;
+    await probeDbWithRetries(
+      () => {
+        calls++;
+        return { status: 'down' as const, reachable: false };
+      },
+      { attempts: 2, timeoutMs: 1_000, backoffMs: 0 },
+    );
+    expect(calls).toBe(2);
   });
 });

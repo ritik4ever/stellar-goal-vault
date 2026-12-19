@@ -94,20 +94,31 @@ export interface DbProbeResult {
   error?: string;
   /** Number of probe attempts made (1..attempts). */
   attempts: number;
-  /** Why the probe stopped: a result, or a timeout on the final attempt. A final-attempt error is thrown. */
+  /**
+   * Why the probe stopped: the final attempt returned a result (`up`, or `down`
+   * after every attempt reported down), or the final attempt timed out.
+   * A final-attempt error is thrown instead.
+   */
   stoppedBy: 'result' | 'timeout';
 }
+
+type DbProbeOutcome = { status: DbHealthStatus; reachable: boolean; error?: string };
 
 /**
  * Run a read-only DB probe with a per-attempt timeout and bounded retries (SGV-2026-097).
  *
- * - Each attempt is raced against `timeoutMs`. A timed-out attempt is retried, not waited on.
- * - Gives up after `attempts` tries with status "down" and a clear `stoppedBy`.
+ * - An attempt that reports `up` stops the loop at once.
+ * - An attempt that reports `down`, throws, or times out is retried, up to `attempts`
+ *   tries in all, with a linear backoff between tries.
+ * - After the cap: the last `down` result is returned, a final timeout is reported as
+ *   `down` with `stoppedBy: "timeout"`, and a final error is rethrown.
+ * - Each attempt is raced against `timeoutMs`. The timeout can only preempt an async
+ *   probe; a synchronous better-sqlite3 call runs to completion before the race starts.
  * - Only read-only probes should be passed in. Retries are therefore safe: they do
  *   not repeat any pledge, claim, refund, or on-chain side effect.
  */
 export async function probeDbWithRetries(
-  probe: () => { status: DbHealthStatus; reachable: boolean; error?: string },
+  probe: () => DbProbeOutcome | Promise<DbProbeOutcome>,
   options: { attempts?: number; timeoutMs?: number; backoffMs?: number } = {},
 ): Promise<DbProbeResult> {
   const attempts = Math.max(1, options.attempts ?? 3);
@@ -139,20 +150,33 @@ export async function probeDbWithRetries(
     if (timer) clearTimeout(timer);
 
     if (outcome.kind === 'ok') {
-      return { ...outcome.r, attempts: attempt, stoppedBy: 'result' };
+      const result: DbProbeResult = { ...outcome.r, attempts: attempt, stoppedBy: 'result' };
+      // `checkDbHealth` catches its own errors and reports them as "down", so a
+      // down result is the common failure path and must be retried too.
+      if (outcome.r.status === 'up') return result;
+      last = result;
+    } else if (outcome.kind === 'error') {
+      if (attempt === attempts) {
+        // Keep the original failure contract: an error on the final attempt propagates
+        // to the route's error handler (standard 500 envelope), it is not reported as "down".
+        throw outcome.error;
+      }
+      last = {
+        status: 'down',
+        reachable: false,
+        error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+        attempts: attempt,
+        stoppedBy: 'result',
+      };
+    } else {
+      last = {
+        status: 'down',
+        reachable: false,
+        error: 'probe timed out',
+        attempts: attempt,
+        stoppedBy: 'timeout',
+      };
     }
-    if (outcome.kind === 'error' && attempt === attempts) {
-      // Keep the original failure contract: an error on the final attempt propagates
-      // to the route's error handler (standard 500 envelope), it is not reported as "down".
-      throw outcome.error;
-    }
-    last = {
-      status: 'down',
-      reachable: false,
-      error: 'probe timed out',
-      attempts: attempt,
-      stoppedBy: 'timeout',
-    };
     if (attempt < attempts && backoffMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, backoffMs * attempt));
     }

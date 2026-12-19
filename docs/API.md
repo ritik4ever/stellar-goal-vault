@@ -80,6 +80,14 @@ Extended health check that probes the database, Soroban RPC, and the configured 
 The `components` collection is paginated deterministically in a fixed order
 (`db`, `soroban`, `contract`, `indexer`).
 
+The `db` probe is bounded (SGV-2026-097). It runs the read-only `SELECT 1` up to
+3 times with a 1 s timeout per attempt and a short backoff between attempts. It
+stops at the first `up`. If every attempt reports `down`, `components.db.details`
+carries the last error. A final timeout reports `probe timed out`. An unexpected
+error on the final attempt still returns the standard `500` error envelope. Retries
+only re-run the read-only probe, so they never repeat a pledge, claim, refund or
+on-chain call.
+
 **Query parameters:**
 
 | Parameter | Type    | Description                                                     |

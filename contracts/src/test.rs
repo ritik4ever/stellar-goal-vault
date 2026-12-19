@@ -6561,7 +6561,13 @@ mod tests {
         }));
 
         assert!(result.is_err(), "unsigned contribution must fail");
+        // Check events first: each later client call replaces the event log.
+        assert!(
+            env.events().all().events().is_empty(),
+            "rejected contribution must emit no event"
+        );
         assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 0);
+        assert_eq!(client.get_contribution(&campaign_id, &contributor), 0);
         assert_eq!(token_client.balance(&contributor), 1_000);
         assert_eq!(token_client.balance(&client.address), 0);
     }
@@ -6588,8 +6594,18 @@ mod tests {
             &0_u32,
         );
 
-        // Check events first: each later client call replaces the event log.
-        assert!(!env.events().all().events().is_empty(), "creation must emit an event");
+        // Check events and auths first: each later client call replaces both logs.
+        // Creation emits exactly the legacy "Create" and the structured "Created" event.
+        assert_eq!(
+            env.events().all().events().len(),
+            2,
+            "creation must emit exactly the Create and Created events"
+        );
+        assert_vault_auth(&env, &client.address, &creator, "create_campaign");
+        let token_client = TokenClient::new(&env, &token);
+        // Creation moves no funds.
+        assert_eq!(token_client.balance(&creator), 1);
+        assert_eq!(token_client.balance(&client.address), 0);
         assert_eq!(client.get_next_campaign_id(), 1);
         let campaign = client.get_campaign(&campaign_id);
         assert_eq!(campaign.target_amount, 1);
