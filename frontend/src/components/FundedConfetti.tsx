@@ -1,13 +1,10 @@
 import { CSSProperties, useEffect, useRef } from 'react';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 
 interface FundedConfettiProps {
   campaignTitle: string;
   onComplete: () => void;
 }
-
-const prefersReducedMotion = window.matchMedia(
-  "(prefers-reduced-motion: reduce)"
-).matches;
 
 const COLORS = ['#f59e0b', '#10b981', '#38bdf8', '#f43f5e', '#8b5cf6', '#fde047'];
 const DURATION_MS = 1400;
@@ -22,6 +19,7 @@ const PIECES = Array.from({ length: 24 }, (_, index) => ({
 }));
 
 export function FundedConfetti({ campaignTitle, onComplete }: FundedConfettiProps) {
+  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
@@ -31,11 +29,13 @@ export function FundedConfetti({ campaignTitle, onComplete }: FundedConfettiProp
       return;
     }
 
-    const timeoutId = window.setTimeout(onCompleteRef.current, DURATION_MS);
+    const timeoutId = window.setTimeout(() => {
+      onCompleteRef.current();
+    }, DURATION_MS);
     return () => {
       window.clearTimeout(timeoutId);
     };
-  }, []);
+  }, [prefersReducedMotion]);
 
   if (prefersReducedMotion) {
     return null;

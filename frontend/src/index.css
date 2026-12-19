@@ -479,6 +479,7 @@ select {
     opacity: 0;
     transform: translate3d(var(--confetti-drift, 0px), 105vh, 0) rotate(540deg);
   }
+  }
 }
 
 .control-select {

@@ -1,8 +1,7 @@
-const prefersReducedMotion = window.matchMedia(
-  "(prefers-reduced-motion: reduce)"
-).matches;
+import { useMediaQuery } from '../hooks/useMediaQuery';
 
 export function SkeletonCard() {
+  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   return (
     <article className={`campaign-card ${prefersReducedMotion ? "" : "animate-pulse"}`}>
       <div className="campaign-card-main">

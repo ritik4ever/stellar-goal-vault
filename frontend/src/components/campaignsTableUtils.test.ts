@@ -85,8 +85,8 @@ describe('searchCampaigns', () => {
 
     it('should find multiple campaigns with overlapping titles', () => {
       const results = searchCampaigns(mockCampaigns, 'Build');
-      expect(results).toHaveLength(1);
-      expect(results[0].id).toBe('1');
+      expect(results).toHaveLength(2);
+      expect(results.map((c) => c.id)).toContain('1');
     });
 
     it('should be case-insensitive', () => {
@@ -185,8 +185,9 @@ describe('searchCampaigns', () => {
     });
 
     it('should maintain order of results (same as input array)', () => {
-      const results = searchCampaigns(mockCampaigns, 'Community');
-      expect(results.map((c) => c.id)).toEqual(['2']);
+      const results = searchCampaigns(mockCampaigns, 'G');
+      expect(results.length).toBeGreaterThan(1);
+      expect(results.map((c) => c.id)).toEqual(mockCampaigns.map((c) => c.id));
     });
 
     it('should not return duplicates', () => {
