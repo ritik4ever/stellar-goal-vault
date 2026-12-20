@@ -1039,11 +1039,17 @@ components:
         database:
           type: object
           properties:
+            status:
+              type: string
+              enum:
+                - up
+                - down
             reachable:
               type: boolean
             error:
               type: string
           required:
+            - status
             - reachable
         indexer:
           type: object

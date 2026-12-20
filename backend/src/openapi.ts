@@ -370,13 +370,16 @@ const campaignHistoryResponseSchema = z
   })
   .openapi('CampaignHistoryResponse');
 
-const healthResponseSchema = z
+// Exported so the health contract tests (healthContract.test.ts) validate live
+// responses against the published schema.
+export const healthResponseSchema = z
   .object({
     service: z.string(),
     status: z.enum(['ok', 'degraded']),
     timestamp: z.string().datetime(),
     uptimeSeconds: z.number(),
     database: z.object({
+      status: z.enum(['up', 'down']),
       reachable: z.boolean(),
       error: z.string().optional(),
     }),
@@ -410,7 +413,7 @@ const healthPaginationSchema = z
   })
   .openapi('HealthPagination');
 
-const deepHealthResponseSchema = z
+export const deepHealthResponseSchema = z
   .object({
     overall: z.enum(['up', 'down']),
     timestamp: z.string().datetime(),
