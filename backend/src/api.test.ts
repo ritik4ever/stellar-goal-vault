@@ -15,6 +15,7 @@ import { app } from './index';
 import { createCampaign, initCampaignStore } from './services/campaignStore';
 import { getDb } from './services/db';
 import { clearIdempotencyCache } from './services/idempotencyCache';
+import { invalidateCampaignCache } from './services/campaignCache';
 
 // Deterministic baseline timestamp for integration testing.
 // Using a fixed epoch timestamp eliminates wall-clock drift, timezone dependencies,
@@ -1051,6 +1052,44 @@ describe('Campaign Deadline and Lifecycle Time Invariance', () => {
     });
     expect(equalRes.status).toBe(400);
     expect(equalRes.data.error.code).toBe('INVALID_DEADLINE');
+  });
+
+  it('defines the campaign detail boundary: unknown id 404 and exact-deadline status', async () => {
+    // Unknown but well-formed id → deterministic 404, not a 500 or empty 200.
+    const missing = await get('/api/campaigns/999999');
+    expect(missing.status).toBe(404);
+    expect(missing.data.error.code).toBe('NOT_FOUND');
+
+    // Create a campaign whose deadline is exactly one second out, then move
+    // the clock to the precise deadline instant.
+    const deadline = nowInMockSeconds() + 1;
+    const createRes = await post('/api/campaigns', {
+      creator: CREATOR,
+      title: 'Detail deadline boundary campaign',
+      description: 'Boundary test for the campaign detail endpoint.',
+      acceptedTokens: ['USDC'],
+      targetAmount: 100,
+      deadline,
+    });
+    expect(createRes.status).toBe(201);
+    const campaignId = createRes.data.data.id;
+
+    setMockTimeMs(deadline * 1000);
+    const atDeadline = await get(`/api/campaigns/${campaignId}`);
+    expect(atDeadline.status).toBe(200);
+    expect(atDeadline.data.data.progress.status).toBe('open');
+    expect(atDeadline.data.data.progress.canPledge).toBe(true);
+
+    // One millisecond past the deadline the detail read flips to failed.
+    // The detail response is cached for 30s, so expire it the way a write or
+    // TTL expiry would before re-reading.
+    setMockTimeMs(deadline * 1000 + 1);
+    await invalidateCampaignCache();
+    const afterDeadline = await get(`/api/campaigns/${campaignId}`);
+    expect(afterDeadline.status).toBe(200);
+    expect(afterDeadline.data.data.progress.status).toBe('failed');
+    expect(afterDeadline.data.data.progress.canPledge).toBe(false);
+    expect(afterDeadline.data.data.progress.canRefund).toBe(true);
   });
 
   it('transitions from open to funded to claimable as time advances past deadline', async () => {

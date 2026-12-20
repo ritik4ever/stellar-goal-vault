@@ -755,7 +755,16 @@ registry.registerPath({
     'Returns one campaign with its progress and a bounded, newest-first pledge preview. ' +
     'The id must be a canonical positive integer. This read model accepts no query ' +
     'parameters and no request body: any supplied query key or non-empty body is ' +
-    'rejected with a 400 VALIDATION_ERROR rather than silently ignored.',
+    'rejected with a 400 VALIDATION_ERROR rather than silently ignored. ' +
+    'Boundary behavior: a well-formed id that does not exist returns ' +
+    '404 NOT_FOUND. The deadline boundary is strict: the campaign remains ' +
+    'open/funded with canPledge true through the exact deadline instant and ' +
+    'transitions to failed (or funded/claimed once the goal is met) with ' +
+    'canPledge false on the first instant after it. Before ' +
+    'responding, the stored pledged total is reconciled against the pledges ' +
+    'table so derived status, pledgedAmount, and the pledge preview agree; ' +
+    'transient storage locks are retried a bounded number of times before a ' +
+    'clear 500 stop.',
   request: { params: z.object({ id: campaignIdParamSchema }) },
   responses: {
     200: {

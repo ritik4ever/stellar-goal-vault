@@ -199,6 +199,27 @@ describe('GET /api/campaigns/:id', () => {
     }
   });
 
+  it('reconciles a drifted pledged total before responding (issue #1443)', async () => {
+    const campaign = seedCampaign({ targetAmount: 1_000 });
+    addPledge(campaign.id, { contributor: CONTRIBUTOR_A, amount: 100 });
+
+    // Simulate drift left by a partial write: the stored total claims the
+    // campaign is funded while the pledges table holds only 100.
+    const db = getDb();
+    db.prepare(`UPDATE campaigns SET pledged_amount = ? WHERE id = ?`).run(
+      campaign.targetAmount,
+      campaign.id,
+    );
+
+    const response = await request(app).get(`/api/campaigns/${campaign.id}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.pledgedAmount).toBe(100);
+    expect(response.body.data.progress.status).toBe('open');
+    expect(response.body.data.progress.pledgeCount).toBe(1);
+    expect(response.body.data.pledges).toHaveLength(1);
+  });
+
   it('keeps each campaign in its own cache entry', async () => {
     const first = seedCampaign({ title: 'Cache isolation one' });
     const second = seedCampaign({ title: 'Cache isolation two' });
