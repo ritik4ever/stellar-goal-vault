@@ -1423,6 +1423,7 @@ function isErrorWithType(error: unknown, type: string): boolean {
 app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) => {
   void next;
   if (isErrorWithType(err, 'entity.too.large')) {
+    res.locals.errorCode = 'PAYLOAD_TOO_LARGE';
     return res.status(413).json({
       success: false,
       error: {
@@ -1446,6 +1447,7 @@ app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) 
   }
 
   if (isErrorWithMessage(err) && err.message === 'Not allowed by CORS') {
+    res.locals.errorCode = 'FORBIDDEN';
     const clientIp = req.ip;
     const isDev =
       process.env.NODE_ENV === 'development' ||
@@ -1466,6 +1468,7 @@ app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) 
 
       if (count > CORS_ABUSE_MAX_VIOLATIONS) {
         const retryAfterSec = Math.max(1, Math.ceil((resetAt - now) / 1000));
+        res.locals.errorCode = 'RATE_LIMITED';
         res.setHeader('Retry-After', String(retryAfterSec));
         res.setHeader('X-RateLimit-Limit', String(CORS_ABUSE_MAX_VIOLATIONS));
         res.setHeader('X-RateLimit-Remaining', '0');
@@ -1503,6 +1506,7 @@ app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) 
   const code = isClientFacingError
     ? (errorWithCode.code ?? 'INTERNAL_SERVER_ERROR')
     : 'INTERNAL_SERVER_ERROR';
+  res.locals.errorCode = code;
   const response: ApiErrorResponse = {
     success: false,
     error: {
@@ -1530,7 +1534,7 @@ app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) 
       event: 'request_error',
       requestId: (req as RequestWithId).requestId,
       method: req.method,
-      path: req.originalUrl || req.path,
+      path: (req.originalUrl || req.path).split('?')[0],
       status: statusCode,
       code,
       indexer: getIndexerStatus(),
