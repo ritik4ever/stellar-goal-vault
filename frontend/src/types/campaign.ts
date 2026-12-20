@@ -1,6 +1,7 @@
 export type CampaignStatus = 'open' | 'funded' | 'claimed' | 'failed';
 
-export type NotificationType = 'new_pledge' | 'campaign_funded' | 'refund_available' | 'creator_update';
+export type NotificationType =
+  'new_pledge' | 'campaign_funded' | 'refund_available' | 'creator_update';
 
 export interface NotificationItem {
   id: number;
@@ -145,6 +146,15 @@ export interface WalletConnection {
   publicKey: string;
   networkPassphrase?: string;
   sorobanRpcUrl?: string;
+}
+
+export type TransactionLifecycleStatus = 'idle' | 'pending' | 'confirmed' | 'failed' | 'retryable';
+
+export interface TransactionSubmissionState {
+  status: TransactionLifecycleStatus;
+  transactionHash?: string;
+  error?: string;
+  isRetryable?: boolean;
 }
 
 export interface PledgeTransactionResult {

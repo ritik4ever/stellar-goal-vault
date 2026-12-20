@@ -18,6 +18,7 @@ Full reference for the Stellar Goal Vault REST API.
   - [GET /api/campaigns](#get-apicampaigns)
   - [POST /api/campaigns](#post-apicampaigns)
   - [GET /api/campaigns/:id](#get-apicampaignsid)
+  - [GET /api/campaigns/:id/analytics](#get-apicampaignsidanalytics)
   - [GET /api/campaigns/:id/pledges](#get-apicampaignsidpledges)
   - [POST /api/campaigns/:id/pledges](#post-apicampaignsidpledges)
   - [POST /api/campaigns/:id/pledges/reconcile](#post-apicampaignsidpledgesreconcile)
@@ -53,19 +54,45 @@ Basic liveness check. Returns service status and a lightweight database reachabi
   "database": {
     "status": "up",
     "reachable": true
+  },
+  "indexer": {
+    "lastSuccessfulPollTime": 1779500000000,
+    "lastKnownLedger": 123456,
+    "isHealthy": true,
+    "consecutiveFailures": 0,
+    "lagMs": 1500
   }
 }
 ```
 
 - `status` is `"ok"` when both the API and the database probe succeed, `"degraded"` otherwise.
 - `database.status` is `"up"` or `"down"` based on a lightweight SQLite reachability check.
+- `indexer` exposes the last successful update and freshness/lag for the background event indexer.
 - Returns `503` when the service is degraded.
+- Unexpected failures return the standard error envelope `{ "success": false, "error": { "code": string, "message": string, "requestId": string } }` (status `500`) while logging internal details securely.
 
 ---
 
 ### `GET /api/health/deep`
 
 Extended health check that probes the database, Soroban RPC, and the configured contract.
+
+The `components` collection is paginated deterministically in a fixed order
+(`db`, `soroban`, `contract`, `indexer`).
+
+**Query parameters:**
+
+| Parameter | Type    | Description                                                     |
+|-----------|---------|-----------------------------------------------------------------|
+| `page`    | integer | 1-based page number. Defaults to `1`.                           |
+| `limit`   | integer | Components per page, 1–100. Defaults to `20`.                   |
+
+Pagination defaults to returning the full collection: the default `limit` of 20
+exceeds the number of components, so omitting both parameters preserves the
+pre-pagination response. Invalid or out-of-range values (for example `page=0`,
+`limit=0`, `limit=101`, or non-integers) are rejected with `400 Bad Request`
+rather than clamped. Navigation metadata is returned under `pagination`:
+`total`, `page`, `limit`, `totalPages`, `hasPreviousPage`, and `hasNextPage`.
 
 **Response `200 OK`:**
 
@@ -77,12 +104,33 @@ Extended health check that probes the database, Soroban RPC, and the configured 
   "components": {
     "db": { "status": "up", "details": "reachable" },
     "soroban": { "status": "up", "details": "rpc reachable" },
-    "contract": { "status": "up", "details": "contract id configured" }
+    "contract": { "status": "up", "details": "contract id configured" },
+    "indexer": {
+      "status": "up",
+      "details": {
+        "lastSuccessfulPollTime": 1779500000000,
+        "lastKnownLedger": 123456,
+        "isHealthy": true,
+        "consecutiveFailures": 0,
+        "lagMs": 1500
+      }
+    }
+  },
+  "pagination": {
+    "total": 4,
+    "page": 1,
+    "limit": 20,
+    "totalPages": 1,
+    "hasPreviousPage": false,
+    "hasNextPage": false
   }
 }
 ```
 
-Returns `503` when `overall` is `"down"`.
+Returns `503` when `overall` is `"down"`. Invalid pagination parameters return `400 Bad Request`
+with the standard error envelope. Unexpected failures return the standard error envelope
+`{ "success": false, "error": { "code": string, "message": string, "requestId": string } }`
+(status `500`) while logging structured context securely without exposing sensitive internals.
 
 ---
 
@@ -93,6 +141,10 @@ Returns `503` when `overall` is `"down"`.
 Returns all campaigns with computed progress. Supports filtering, sorting, and pagination.
 
 **Query parameters:**
+
+Omit both `page` and `limit` to preserve the existing behavior and return the full filtered
+campaign list. To page through results, provide both parameters; `limit` is bounded from 1 to 100.
+Invalid values, or providing only one of the pair, return `400 Bad Request`.
 
 | Parameter      | Type     | Description                                                             |
 |----------------|----------|-------------------------------------------------------------------------|
@@ -105,6 +157,14 @@ Returns all campaigns with computed progress. Supports filtering, sorting, and p
 | `limit`        | integer  | Results per page 1–100 (requires `page`).                               |
 | `createdAfter` | ISO 8601 | Return campaigns created after this timestamp.                          |
 | `createdBefore`| ISO 8601 | Return campaigns created before this timestamp.                         |
+
+> **Pagination stability:** results are ordered by the requested `sort` field and then by
+> `id` in the same `order` direction. That tie-breaker makes consecutive `page` requests
+> form stable, non-overlapping chunks even when many campaigns share the same sort value,
+> so loading later chunks never repeats or skips a campaign.
+
+The `pagination` object includes `total`, `page`, `limit`, and `totalPages`, plus
+`hasPreviousPage` and `hasNextPage` so clients can enable navigation controls directly.
 
 **Response `200 OK`:**
 
@@ -139,7 +199,9 @@ Returns all campaigns with computed progress. Supports filtering, sorting, and p
     "total": 1,
     "page": 1,
     "limit": 20,
-    "totalPages": 1
+    "totalPages": 1,
+    "hasPreviousPage": false,
+    "hasNextPage": false
   }
 }
 ```
@@ -180,26 +242,73 @@ Creates a new campaign.
 
 ### `GET /api/campaigns/:id`
 
-Returns a single campaign with pledges and event history.
+Returns a single campaign with computed `progress` and a bounded preview of its five newest
+pledges. Full pledge history and pagination live on the dedicated collection endpoints below.
 
-**Path parameters:** `id` — numeric campaign ID.
+**Path parameters:** `id` — canonical positive integer campaign ID. Values such as `0`,
+`-1`, `1.5`, `01`, or non-numeric strings are rejected with `400` and a `details` entry for
+the `id` field rather than being coerced.
 
-**Response `200 OK`:** Campaign object with embedded `pledges` array, wrapped in `{ "data": { ... } }`.
+**Response `200 OK`:** Campaign object with `progress` and a `pledges` preview, wrapped in
+`{ "data": { ... }, "requestId": "..." }`. The `requestId` correlation ID matches the `X-Request-Id` response
+header and can be correlated across structured backend logs. Responses are cached per campaign for 30 seconds (`X-Cache`
+reports `MISS` for a fresh read and `HIT` for a cached one; cached payloads are shared while correlation IDs remain unique per request).
 
-**Response `404 Not Found`** when the campaign does not exist.
+**Response `400 Bad Request`** for a malformed ID, **`404 Not Found`** when the campaign does
+not exist, and **`500`** with a generic error body (no storage or stack details) when the
+underlying read fails. Known error paths return the standard error envelope `{ "success": false, "error": { "code": string, "message": string, "requestId": string, "details"?: array } }` while unexpected failures log structured context without leaking internals.
+
+---
+
+### `GET /api/campaigns/:id/analytics`
+
+Read-only analytics for one campaign.
+
+**Path parameters:** `id` — canonical positive integer campaign ID (validated the same way as
+the detail endpoint).
+
+**Query parameters:** none. Unknown parameters such as `?page=2` are rejected with `400`
+(`details[].field = "query"`) instead of being silently ignored.
+
+**Response `200 OK`:**
+
+```json
+{
+  "data": {
+    "campaignId": "1",
+    "fundingGap": 775,
+    "status": "open",
+    "percentFunded": 22.5,
+    "pledgeCount": 3,
+    "contributorCount": 2
+  }
+}
+```
+
+`fundingGap` is clamped at zero for over-funded campaigns, `pledgeCount` counts active
+(non-refunded) pledges, and `contributorCount` counts distinct contributors who still have
+funds in the campaign (fully refunded contributors are excluded).
+
+**Response `400 Bad Request`** for a malformed ID or unsupported query parameter, and
+**`404 Not Found`** when the campaign does not exist.
 
 ---
 
 ### `GET /api/campaigns/:id/pledges`
 
-Returns paginated pledges for a campaign.
+Returns paginated pledges for a campaign, newest first.
 
 **Query parameters:**
 
-| Parameter | Type    | Description              |
-|-----------|---------|--------------------------|
-| `page`    | integer | Page number (default 1). |
-| `limit`   | integer | Results per page 1–100.  |
+| Parameter | Type    | Description                                              |
+|-----------|---------|----------------------------------------------------------|
+| `page`    | integer | Page number, 1-based (default 1).                        |
+| `limit`   | integer | Results per page, 1–100 (default 10).                    |
+
+Pagination is deterministic (`created_at DESC, id DESC`). Out-of-range values — `page=0`,
+`page=abc`, `limit=101`, `limit=1.5` — return `400` with a `VALIDATION_ERROR` envelope rather
+than being clamped, and a page past the end returns an empty `data` array with the real
+`total`/`totalPages`.
 
 **Response `200 OK`:**
 
@@ -217,13 +326,18 @@ Returns paginated pledges for a campaign.
     }
   ],
   "pagination": {
-    "total": 1,
+    "total": 3,
     "page": 1,
-    "limit": 20,
-    "totalPages": 1
+    "limit": 2,
+    "totalPages": 2,
+    "hasPreviousPage": false,
+    "hasNextPage": true
   }
 }
 ```
+
+The same `pagination` shape (including `hasPreviousPage`/`hasNextPage`) is returned by
+`GET /api/contributors/:address/pledges`.
 
 ---
 
@@ -231,20 +345,30 @@ Returns paginated pledges for a campaign.
 
 Adds a pledge to an open campaign.
 
+**Path parameters:** `id` — canonical positive integer campaign ID. Malformed IDs (such as
+`0`, `-1`, `1.5`, `01`, or non-numeric strings) return `400` with a `VALIDATION_ERROR`
+envelope containing a field-level detail for `id`.
+
 **Request body:**
 
 ```json
 {
   "contributor": "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-  "amount": 50
+  "amount": 50,
+  "assetCode": "USDC"
 }
 ```
 
-**Response `201 Created`:** Updated campaign object wrapped in `{ "data": { ... } }`.
+**Response `201 Created`:** Updated campaign object with computed `progress`, wrapped in `{ "data": { ... } }`.
 
-**Response `400`** when the campaign is not open, the amount is invalid, or a per-contributor limit is exceeded.
+**Response `400 Bad Request`** for malformed path IDs, payload validation failures, closed or expired
+campaigns (`INVALID_CAMPAIGN_STATE`), per-contributor limit breaches (`MAX_PER_CONTRIBUTOR_EXCEEDED`),
+funding cap breaches (`CAMPAIGN_FUNDING_CAP_EXCEEDED`), or unsupported tokens (`INVALID_ASSET`).
 
-**Response `404`** when the campaign does not exist.
+**Response `404 Not Found`** when the campaign does not exist.
+
+**Response `500 Internal Server Error`** with a generic error envelope (no storage or stack details) when a
+server-side failure occurs.
 
 ---
 
