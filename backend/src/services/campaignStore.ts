@@ -2,6 +2,80 @@ import { getDb, initDb } from './db';
 import { getCampaignHistory, recordEvent, BlockchainMetadata } from './eventHistory';
 import { createNotification } from './notificationService';
 import { dispatchWebhook } from './webhookService';
+import { redactReference } from './indexerBackfill';
+import { withBoundedRetry } from './boundedRetry';
+import { logInfo, logError } from '../logger';
+import { config } from '../config';
+
+export type CampaignTransactionOutcome = 'pending' | 'committed' | 'rejected';
+
+interface CampaignTransactionTracker {
+  recordWrite: (step: string) => void;
+}
+
+function runCampaignTransaction<T>(
+  operation: string,
+  campaignId: string,
+  fn: (tx: CampaignTransactionTracker) => T,
+  options?: { immediate?: boolean },
+): T {
+  const db = getDb();
+  const campaignRef = redactReference(campaignId);
+  let completedWrites = 0;
+  let lastCompletedWrite: string | undefined;
+
+  logInfo(
+    'campaign_transaction_pending',
+    {
+      outcome: 'pending' as CampaignTransactionOutcome,
+      operation,
+      campaignRef,
+    },
+    config.logLevel,
+  );
+
+  try {
+    const txFn = db.transaction(() =>
+      fn({
+        recordWrite(step: string) {
+          completedWrites += 1;
+          lastCompletedWrite = step;
+        },
+      }),
+    );
+    const result = options?.immediate ? txFn.immediate() : txFn();
+
+    logInfo(
+      'campaign_transaction_committed',
+      {
+        outcome: 'committed' as CampaignTransactionOutcome,
+        operation,
+        campaignRef,
+        completedWrites,
+      },
+      config.logLevel,
+    );
+
+    return result;
+  } catch (error) {
+    const failedAfterFirstWrite = completedWrites >= 1;
+    logError(
+      error instanceof Error ? error : new Error(String(error)),
+      {
+        event: 'campaign_transaction_rejected',
+        outcome: 'rejected' as CampaignTransactionOutcome,
+        operation,
+        campaignRef,
+        completedWrites,
+        lastCompletedWrite,
+        failedAfterFirstWrite,
+        rolledBack: true,
+      },
+      config.logLevel,
+    );
+    throw error;
+  }
+}
 
 interface Statement {
   get(...params: any[]): any;
@@ -504,7 +578,7 @@ export function calculateProgress(
   };
 }
 
-export type CampaignSortField = 'createdAt' | 'deadline' | 'pledgedAmount' | 'targetAmount';
+export type CampaignSortField = 'createdAt' | 'deadline' | 'pledgedAmount' | 'targetAmount' | 'percentFunded';
 export type SortOrder = 'asc' | 'desc';
 
 export interface ListCampaignsOptions {
@@ -576,6 +650,32 @@ export interface LeaderboardEntry {
 }
 
 const MAX_CAMPAIGN_DURATION_SECONDS = 60 * 60 * 24 * 180;
+
+/**
+ * Validates the scalar boundaries for campaign creation before any database
+ * work begins. Keeping this at the service boundary gives API callers a
+ * stable, non-mutating failure for malformed values (including NaN/Infinity).
+ */
+export function validateCampaignCreationBoundary(
+  input: Pick<CampaignInput, 'targetAmount' | 'deadline'>,
+  now = nowInSeconds(),
+): void {
+  if (!Number.isFinite(input.targetAmount) || input.targetAmount <= 0) {
+    throw toServiceError('Target amount must be a finite positive number.', 400, 'INVALID_INPUT');
+  }
+
+  if (!Number.isFinite(input.deadline) || input.deadline <= now) {
+    throw toServiceError('Campaign deadline must be in the future.', 400, 'INVALID_INPUT');
+  }
+
+  if (input.deadline - now > MAX_CAMPAIGN_DURATION_SECONDS) {
+    throw toServiceError(
+      `Campaign duration exceeds maximum of ${MAX_CAMPAIGN_DURATION_SECONDS} seconds.`,
+      400,
+      'MAX_CAMPAIGN_DURATION_EXCEEDED',
+    );
+  }
+}
 
 /**
  * Retrieves a paginated, filtered list of campaigns from the database.
@@ -697,6 +797,9 @@ export function listCampaigns(options?: ListCampaignsOptions): ListCampaignsResu
     case 'targetAmount':
       primaryOrder = `campaigns.target_amount ${orderDir}`;
       break;
+    case 'percentFunded':
+      primaryOrder = `CASE WHEN campaigns.target_amount > 0 THEN (CAST(campaigns.pledged_amount AS REAL) / campaigns.target_amount) ELSE 0 END ${orderDir}`;
+      break;
     case 'createdAt':
     default:
       primaryOrder = `campaigns.created_at ${orderDir}`;
@@ -774,7 +877,8 @@ export function getCampaign(
 ): CampaignRecord | undefined {
   const db = getDb();
   const row = db.prepare(`SELECT * FROM campaigns WHERE id = ?`).get(campaignId) as
-    CampaignRow | undefined;
+    | CampaignRow
+    | undefined;
 
   if (row) {
     const now = nowInMilliseconds();
@@ -893,34 +997,127 @@ export function getContributorSummary(campaignId: string): ContributorSummary[] 
 }
 
 /**
+ * Result of checking the denormalized `campaigns.pledged_amount` total
+ * against the sum of non-refunded pledge rows (issue #1443).
+ */
+export interface PledgeTotalsReconciliation {
+  campaignId: string;
+  storedPledgedAmount: number;
+  recomputedPledgedAmount: number;
+  driftCorrected: boolean;
+}
+
+/**
+ * Reconciles the denormalized `campaigns.pledged_amount` total with the
+ * pledges table, which is the source of truth.
+ *
+ * Pledge, refund, and on-chain reconciliation writes keep the two in step
+ * transactionally, but a mid-operation failure or a concurrent write can
+ * leave them disagreeing. This check runs inside a single transaction so the
+ * read-and-repair is atomic; when they agree it performs no write. Derived
+ * state (progress status, pledged total, contributor summaries) is computed
+ * from these values, so repairing the stored total keeps the campaign detail
+ * response consistent with stored state.
+ *
+ * @param campaignId - The campaign to verify.
+ * @returns The reconciliation outcome, or `undefined` when the campaign does
+ *          not exist.
+ */
+export function reconcileCampaignPledgeTotals(
+  campaignId: string,
+): PledgeTotalsReconciliation | undefined {
+  const db = getDb();
+  return db.transaction(() => {
+    const campaignRow = db
+      .prepare(`SELECT pledged_amount FROM campaigns WHERE id = ?`)
+      .get(campaignId) as { pledged_amount: number } | undefined;
+    if (!campaignRow) {
+      return undefined;
+    }
+
+    const pledgeRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM pledges
+         WHERE campaign_id = ? AND refunded_at IS NULL`,
+      )
+      .get(campaignId) as { total: number };
+
+    const storedPledgedAmount = round(campaignRow.pledged_amount);
+    const recomputedPledgedAmount = round(pledgeRow.total);
+    if (recomputedPledgedAmount === storedPledgedAmount) {
+      return {
+        campaignId,
+        storedPledgedAmount,
+        recomputedPledgedAmount,
+        driftCorrected: false,
+      };
+    }
+
+    db.prepare(`UPDATE campaigns SET pledged_amount = ? WHERE id = ?`).run(
+      recomputedPledgedAmount,
+      campaignId,
+    );
+
+    logInfo(
+      'campaign_pledge_totals_reconciled',
+      {
+        campaignRef: redactReference(campaignId),
+        storedPledgedAmount,
+        recomputedPledgedAmount,
+      },
+      config.logLevel,
+    );
+
+    return {
+      campaignId,
+      storedPledgedAmount,
+      recomputedPledgedAmount,
+      driftCorrected: true,
+    };
+  })();
+}
+
+/**
  * Fetches a campaign enriched with its calculated progress, recent pledges, and event history.
+ *
+ * Before reading, the denormalized pledged total is reconciled against the
+ * pledges table so derived status and totals reflect stored state even after
+ * a partial failure or concurrent write (issue #1443). The whole read is
+ * wrapped in a bounded retry: transient `SQLITE_BUSY`/`SQLITE_LOCKED` errors
+ * are retried a few times, and any other failure stops immediately and
+ * propagates (issue #1442).
  *
  * @param campaignId - The unique campaign identifier.
  * @param pledgePreviewLimit - Maximum number of recent pledges to include (default: 5).
  * @returns The enriched campaign object, or `undefined` if the campaign does not exist.
  */
 export function getCampaignWithProgress(campaignId: string, pledgePreviewLimit = 5) {
-  const campaign = getCampaign(campaignId);
-  if (!campaign) {
-    return undefined;
-  }
+  return withBoundedRetry(() => {
+    reconcileCampaignPledgeTotals(campaignId);
 
-  // Incremental/bounded detail: fetch only preview pledges via LIMIT in SQL, not full scan+slice.
-  // History is loaded incrementally via GET /api/campaigns/:id/history, so omit it here.
-  const db = getDb();
-  const previewRows = db
-    .prepare(
-      `SELECT * FROM pledges WHERE campaign_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
-    )
-    .all(campaignId, pledgePreviewLimit) as PledgeRow[];
-  const previewPledges = previewRows.map(rowToPledge);
+    const campaign = getCampaign(campaignId);
+    if (!campaign) {
+      return undefined;
+    }
 
-  return {
-    ...campaign,
-    progress: calculateProgress(campaign),
-    pledges: previewPledges,
-    history: [],
-  };
+    // Incremental/bounded detail: fetch only preview pledges via LIMIT in SQL, not full scan+slice.
+    // History is loaded incrementally via GET /api/campaigns/:id/history, so omit it here.
+    const db = getDb();
+    const previewRows = db
+      .prepare(
+        `SELECT * FROM pledges WHERE campaign_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+      )
+      .all(campaignId, pledgePreviewLimit) as PledgeRow[];
+    const previewPledges = previewRows.map(rowToPledge);
+
+    return {
+      ...campaign,
+      progress: calculateProgress(campaign),
+      pledges: previewPledges,
+      history: [],
+    };
+  });
 }
 
 /**
@@ -934,13 +1131,7 @@ export function getCampaignWithProgress(campaignId: string, pledgePreviewLimit =
 export function createCampaign(input: CampaignInput): CampaignRecord {
   const db = getDb();
   const now = nowInSeconds();
-  if (input.deadline - now > MAX_CAMPAIGN_DURATION_SECONDS) {
-    throw toServiceError(
-      `Campaign duration exceeds maximum of ${MAX_CAMPAIGN_DURATION_SECONDS} seconds.`,
-      400,
-      'MAX_CAMPAIGN_DURATION_EXCEEDED',
-    );
-  }
+  validateCampaignCreationBoundary(input, now);
 
   const acceptedTokens = input.acceptedTokens
     ? input.acceptedTokens.map((code) => code.trim().toUpperCase())
@@ -970,7 +1161,7 @@ export function createCampaign(input: CampaignInput): CampaignRecord {
   // Explicit transaction: campaign INSERT + initial "created" event commit
   // together so a mid-operation failure leaves no orphaned campaign row and
   // retries remain safe (campaigns persistence / #870).
-  db.transaction(() => {
+  runCampaignTransaction('createCampaign', campaign.id, (tx) => {
     db.prepare(
       `INSERT INTO campaigns (
         id, creator, title, description, accepted_tokens_json, target_amount, pledged_amount, deadline, created_at, claimed_at, failed_at, metadata_json, max_per_contributor
@@ -992,6 +1183,7 @@ export function createCampaign(input: CampaignInput): CampaignRecord {
       campaign.metadata ? JSON.stringify(campaign.metadata) : null,
       campaign.maxPerContributor ?? null,
     );
+    tx.recordWrite('campaigns_insert');
 
     recordEvent(
       campaign.id,
@@ -1007,7 +1199,8 @@ export function createCampaign(input: CampaignInput): CampaignRecord {
       },
       { source: 'local' } as BlockchainMetadata,
     );
-  })();
+    tx.recordWrite('campaign_events_insert');
+  });
 
   return campaign;
 }
@@ -1061,106 +1254,124 @@ export function addPledge(campaignId: string, input: PledgeInput): CampaignRecor
   const createdAt = nowInSeconds();
   const roundedAmount = normalizePledgeAmount(input.amount);
 
-  db.transaction(() => {
-    const currentCampaign = getCampaign(campaignId, { skipBalances: true });
-    if (!currentCampaign || !calculateProgress(currentCampaign, undefined, 0).canPledge) {
-      throw toServiceError(
-        'Campaign is no longer accepting pledges.',
-        400,
-        'INVALID_CAMPAIGN_STATE',
-      );
-    }
-    const currentTokenAccepted = currentCampaign.acceptedTokens.some((accepted) => {
-      if (accepted === tokenId) return true;
-      if (!accepted.includes(':')) return accepted === assetCode;
-      return accepted.split(':')[0] === assetCode;
-    });
-    if (!currentTokenAccepted) {
-      throw toServiceError(
-        `Token ${tokenId} is not accepted by this campaign.`,
-        400,
-        'INVALID_ASSET',
-      );
-    }
-
-    // Re-check contributor limit within transaction to prevent race conditions
-    const existingPledged = getContributorPledgedTotal(campaignId, input.contributor);
-    if (currentCampaign.maxPerContributor !== undefined && currentCampaign.maxPerContributor > 0) {
-      if (existingPledged + roundedAmount > currentCampaign.maxPerContributor) {
+  runCampaignTransaction(
+    'addPledge',
+    campaignId,
+    (tx) => {
+      const currentCampaign = getCampaign(campaignId, { skipBalances: true });
+      if (!currentCampaign || !calculateProgress(currentCampaign, undefined, 0).canPledge) {
         throw toServiceError(
-          'Pledge exceeds maximum allowed per contributor.',
+          'Campaign is no longer accepting pledges.',
           400,
-          'MAX_PER_CONTRIBUTOR_EXCEEDED',
+          'INVALID_CAMPAIGN_STATE',
         );
       }
-    }
-
-    // Re-check campaign funding cap within transaction
-    if (!getCampaignPledgedAmountStmt) {
-      getCampaignPledgedAmountStmt = db.prepare(
-        `SELECT pledged_amount FROM campaigns WHERE id = ?`,
-      );
-    }
-    const currentPledgedAmount = getCampaignPledgedAmountStmt!.get(campaignId) as {
-      pledged_amount: number;
-    };
-    const nextPledgedAmount = round(currentPledgedAmount.pledged_amount + roundedAmount);
-    if (nextPledgedAmount > currentCampaign.targetAmount) {
-      throw toServiceError(
-        'Pledge exceeds campaign funding cap.',
-        400,
-        'CAMPAIGN_FUNDING_CAP_EXCEEDED',
-      );
-    }
-
-    if (!addPledgeInsertStmt) {
-      addPledgeInsertStmt = db.prepare(
-        `INSERT INTO pledges (campaign_id, contributor, amount, asset_code, created_at, refunded_at, transaction_hash)
-         VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
-      );
-    }
-    addPledgeInsertStmt!.run(campaignId, input.contributor, roundedAmount, assetCode, createdAt);
-
-    if (!updateCampaignPledgedAmountStmt) {
-      updateCampaignPledgedAmountStmt = db.prepare(
-        `UPDATE campaigns SET pledged_amount = pledged_amount + ? WHERE id = ?`,
-      );
-    }
-    updateCampaignPledgedAmountStmt!.run(roundedAmount, campaignId);
-
-    recordEvent(
-      campaignId,
-      'pledged',
-      createdAt,
-      input.contributor,
-      roundedAmount,
-      {
-        newTotalPledged: nextPledgedAmount,
-        assetCode,
-        source: 'backend-mvp',
-      },
-      { source: 'local' } as BlockchainMetadata,
-    );
-
-    // Check if contributor has reached their limit and record event
-    if (currentCampaign.maxPerContributor !== undefined && currentCampaign.maxPerContributor > 0) {
-      const newContributorTotal = round(getContributorPledgedTotal(campaignId, input.contributor));
-      if (newContributorTotal >= currentCampaign.maxPerContributor) {
-        recordEvent(
-          campaignId,
-          'pledge_limit_reached',
-          createdAt,
-          input.contributor,
-          newContributorTotal,
-          {
-            maxPerContributor: currentCampaign.maxPerContributor,
-            assetCode,
-          },
-          { source: 'local' } as BlockchainMetadata,
+      const currentTokenAccepted = currentCampaign.acceptedTokens.some((accepted) => {
+        if (accepted === tokenId) return true;
+        if (!accepted.includes(':')) return accepted === assetCode;
+        return accepted.split(':')[0] === assetCode;
+      });
+      if (!currentTokenAccepted) {
+        throw toServiceError(
+          `Token ${tokenId} is not accepted by this campaign.`,
+          400,
+          'INVALID_ASSET',
         );
       }
-    }
-  }).immediate();
+
+      // Re-check contributor limit within transaction to prevent race conditions
+      const existingPledged = getContributorPledgedTotal(campaignId, input.contributor);
+      if (currentCampaign.maxPerContributor !== undefined && currentCampaign.maxPerContributor > 0) {
+        if (existingPledged + roundedAmount > currentCampaign.maxPerContributor) {
+          throw toServiceError(
+            'Pledge exceeds maximum allowed per contributor.',
+            400,
+            'MAX_PER_CONTRIBUTOR_EXCEEDED',
+          );
+        }
+      }
+
+      // Re-check campaign funding cap within transaction
+      if (!getCampaignPledgedAmountStmt) {
+        getCampaignPledgedAmountStmt = db.prepare(
+          `SELECT pledged_amount FROM campaigns WHERE id = ?`,
+        );
+      }
+      const currentPledgedAmount = getCampaignPledgedAmountStmt!.get(campaignId) as {
+        pledged_amount: number;
+      };
+      const nextPledgedAmount = round(currentPledgedAmount.pledged_amount + roundedAmount);
+      if (nextPledgedAmount > currentCampaign.targetAmount) {
+        throw toServiceError(
+          'Pledge exceeds campaign funding cap.',
+          400,
+          'CAMPAIGN_FUNDING_CAP_EXCEEDED',
+        );
+      }
+
+      if (!addPledgeInsertStmt) {
+        addPledgeInsertStmt = db.prepare(
+          `INSERT INTO pledges (campaign_id, contributor, amount, asset_code, created_at, refunded_at, transaction_hash)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
+        );
+      }
+      addPledgeInsertStmt!.run(campaignId, input.contributor, roundedAmount, assetCode, createdAt);
+      tx.recordWrite('pledges_insert');
+
+      if (!updateCampaignPledgedAmountStmt) {
+        updateCampaignPledgedAmountStmt = db.prepare(
+          `UPDATE campaigns SET pledged_amount = pledged_amount + ? WHERE id = ?`,
+        );
+      }
+      updateCampaignPledgedAmountStmt!.run(roundedAmount, campaignId);
+      tx.recordWrite('campaigns_pledged_amount_update');
+
+      recordEvent(
+        campaignId,
+        'pledged',
+        createdAt,
+        input.contributor,
+        roundedAmount,
+        {
+          newTotalPledged: nextPledgedAmount,
+          assetCode,
+          source: 'backend-mvp',
+        },
+        { source: 'local' } as BlockchainMetadata,
+      );
+      tx.recordWrite('campaign_events_insert');
+
+      // Check if contributor has reached their limit and record event
+      if (currentCampaign.maxPerContributor !== undefined && currentCampaign.maxPerContributor > 0) {
+        const newContributorTotal = round(getContributorPledgedTotal(campaignId, input.contributor));
+        if (newContributorTotal >= currentCampaign.maxPerContributor) {
+          recordEvent(
+            campaignId,
+            'pledge_limit_reached',
+            createdAt,
+            input.contributor,
+            newContributorTotal,
+            {
+              maxPerContributor: currentCampaign.maxPerContributor,
+              assetCode,
+            },
+            { source: 'local' } as BlockchainMetadata,
+          );
+          tx.recordWrite('campaign_events_limit_insert');
+        }
+      }
+    },
+    { immediate: true },
+  );
+
+  // Post-commit consistency pass (issue #1448): the pledge row, the
+  // denormalized pledged_amount, and the event were written atomically, but
+  // drift left by an earlier partial failure could still exist. Reconciling
+  // the stored total against the pledges table keeps the response, the
+  // stored state, and the remaining allowance (targetAmount - pledgedAmount
+  // and the contributor cap remainder) in agreement — the repair is
+  // idempotent, so concurrent or retried pledges cannot duplicate effects.
+  reconcileCampaignPledgeTotals(campaignId);
 
   return getCampaign(campaignId)!;
 }
@@ -1231,8 +1442,10 @@ export function reconcileOnChainPledge(
     throw toServiceError('Campaign is no longer accepting pledges.', 400, 'INVALID_CAMPAIGN_STATE');
   }
 
-  const insertedNewPledge = db
-    .transaction(() => {
+  const insertedNewPledge = runCampaignTransaction(
+    'reconcileOnChainPledge',
+    campaignId,
+    (tx) => {
       const currentCampaign = getCampaign(campaignId, { skipBalances: true });
       if (!currentCampaign || !calculateProgress(currentCampaign, undefined, 0).canPledge) {
         throw toServiceError(
@@ -1325,6 +1538,7 @@ export function reconcileOnChainPledge(
 
         return false;
       }
+      tx.recordWrite('pledges_insert');
 
       if (!updateCampaignPledgedAmountStmt) {
         updateCampaignPledgedAmountStmt = db.prepare(
@@ -1332,6 +1546,7 @@ export function reconcileOnChainPledge(
         );
       }
       updateCampaignPledgedAmountStmt!.run(roundedAmount, campaignId);
+      tx.recordWrite('campaigns_pledged_amount_update');
 
       recordEvent(
         campaignId,
@@ -1350,6 +1565,7 @@ export function reconcileOnChainPledge(
           txHash: input.transactionHash,
         } as BlockchainMetadata,
       );
+      tx.recordWrite('campaign_events_insert');
 
       if (currentCampaign.creator !== input.contributor) {
         createNotification({
@@ -1381,8 +1597,16 @@ export function reconcileOnChainPledge(
       }
 
       return true;
-    })
-    .immediate();
+    },
+    { immediate: true },
+  );
+
+  // Same post-commit consistency pass as addPledge (issue #1448): verify the
+  // stored pledged total against the pledges table so the response reflects
+  // the reconciled state even if earlier drift existed.
+  if (insertedNewPledge) {
+    reconcileCampaignPledgeTotals(campaignId);
+  }
 
   return {
     campaign: getCampaign(campaignId)!,
@@ -1478,8 +1702,18 @@ function reconcileOnChainClaim(campaignId: string, input: ReconciledClaimInput):
   const claimedAt = input.confirmedAt ?? nowInSeconds();
   const db = getDb();
 
-  const commit = db.transaction(() => {
-    db.prepare(`UPDATE campaigns SET claimed_at = ? WHERE id = ?`).run(claimedAt, campaignId);
+  runCampaignTransaction('reconcileOnChainClaim', campaignId, (tx) => {
+    // The claimed_at write is guarded so a claim that loses a race against a
+    // concurrent or retried claim writes nothing: the second UPDATE matches
+    // zero rows and the transaction rolls back before the event is recorded
+    // (issue #1457). The pre-transaction check above stays as the fast path.
+    const changes = db
+      .prepare(`UPDATE campaigns SET claimed_at = ? WHERE id = ? AND claimed_at IS NULL`)
+      .run(claimedAt, campaignId);
+    if (changes.changes === 0) {
+      throw toServiceError('Campaign already claimed.', 409, 'CAMPAIGN_ALREADY_CLAIMED');
+    }
+    tx.recordWrite('campaigns_claimed_at_update');
 
     recordEvent(
       campaignId,
@@ -1493,6 +1727,7 @@ function reconcileOnChainClaim(campaignId: string, input: ReconciledClaimInput):
         txHash: input.transactionHash,
       } as BlockchainMetadata,
     );
+    tx.recordWrite('campaign_events_insert');
 
     void dispatchWebhook('vault_claimed', campaignId, {
       creator: input.creator,
@@ -1502,7 +1737,6 @@ function reconcileOnChainClaim(campaignId: string, input: ReconciledClaimInput):
     });
   });
 
-  commit();
   return getCampaign(campaignId)!;
 }
 
@@ -1543,7 +1777,7 @@ export function softDeleteCampaign(campaignId: string): CampaignRecord {
   const deletedAt = nowInSeconds();
   // Explicit transaction: soft-delete UPDATE + archived event commit together
   // so partial failure leaves no inconsistent lifecycle state (#870).
-  db.transaction(() => {
+  runCampaignTransaction('softDeleteCampaign', campaignId, (tx) => {
     const changes = db
       .prepare(`UPDATE campaigns SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`)
       .run(deletedAt, campaignId);
@@ -1551,9 +1785,11 @@ export function softDeleteCampaign(campaignId: string): CampaignRecord {
     if (changes.changes === 0) {
       throw toServiceError('Campaign not found or already deleted.', 404, 'NOT_FOUND');
     }
+    tx.recordWrite('campaigns_soft_delete_update');
 
     recordEvent(campaignId, 'archived', deletedAt, campaign.creator);
-  })();
+    tx.recordWrite('campaign_events_insert');
+  });
 
   return getCampaign(campaignId)!;
 }
@@ -1580,7 +1816,7 @@ export function restoreCampaign(campaignId: string): CampaignRecord {
   const restoredAt = nowInSeconds();
   // Explicit transaction: restore UPDATE + restored event commit together
   // so mid-operation failures leave no partial archived/restored state (#870).
-  db.transaction(() => {
+  runCampaignTransaction('restoreCampaign', campaignId, (tx) => {
     const changes = db
       .prepare(`UPDATE campaigns SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL`)
       .run(campaignId);
@@ -1588,9 +1824,11 @@ export function restoreCampaign(campaignId: string): CampaignRecord {
     if (changes.changes === 0) {
       throw toServiceError('Campaign not found or not archived.', 404, 'NOT_FOUND');
     }
+    tx.recordWrite('campaigns_restore_update');
 
     recordEvent(campaignId, 'restored', restoredAt, campaign.creator);
-  })();
+    tx.recordWrite('campaign_events_insert');
+  });
 
   return getCampaign(campaignId)!;
 }
@@ -1648,15 +1886,17 @@ export function refundContributor(
   // partial state behind.  Both the pledge rows and the campaign total must be
   // updated together; if either step fails the entire operation rolls back and
   // the caller can safely retry.
-  db.transaction(() => {
+  runCampaignTransaction('refundContributor', campaignId, (tx) => {
     db.prepare(
       `UPDATE pledges SET refunded_at = ? WHERE campaign_id = ? AND contributor = ? AND refunded_at IS NULL`,
     ).run(refundedAt, campaignId, contributor);
+    tx.recordWrite('pledges_refund_update');
 
     db.prepare(`UPDATE campaigns SET pledged_amount = pledged_amount - ? WHERE id = ?`).run(
       refundedAmount,
       campaignId,
     );
+    tx.recordWrite('campaigns_pledged_amount_update');
 
     recordEvent(campaignId, 'refunded', refundedAt, contributor, refundedAmount, {
       refundedPledgeCount: refundablePledges.length,
@@ -1669,7 +1909,8 @@ export function refundContributor(
       ledger: reconciliation?.ledger,
       latestLedger: reconciliation?.latestLedger,
     });
-  })();
+    tx.recordWrite('campaign_events_insert');
+  });
 
   void dispatchWebhook('pledge_refunded', campaignId, {
     contributor,
@@ -1870,10 +2111,22 @@ export function getTopContributors(limit: number = 10): LeaderboardEntry[] {
 
 export interface CampaignAnalytics {
   fundingGap: number;
+  status: CampaignStatus;
+  percentFunded: number;
+  pledgeCount: number;
+  /**
+   * Distinct contributors with money still in the campaign. Fully refunded
+   * contributions are counted by `pledgeCount` but not here, so a contributor
+   * who was refunded does not distort "who is currently funding this".
+   */
+  contributorCount: number;
 }
 
 /**
  * Computes basic analytics for a campaign.
+ *
+ * Read-only: every value is derived from the campaign row, its active pledges,
+ * and the contributor rollup, so it never writes or fixes up state.
  *
  * @param campaignId - The unique campaign identifier.
  * @returns A {@link CampaignAnalytics} object with computed metrics, or undefined if campaign doesn't exist.
@@ -1884,9 +2137,16 @@ export function getCampaignAnalytics(campaignId: string): CampaignAnalytics | un
     return undefined;
   }
 
-  const fundingGap = round(Math.max(0, campaign.targetAmount - campaign.pledgedAmount));
+  const progress = calculateProgress(campaign);
+  const contributorCount = getContributorSummary(campaignId).filter(
+    (contributor) => !contributor.isFullyRefunded,
+  ).length;
 
   return {
-    fundingGap,
+    fundingGap: round(Math.max(0, campaign.targetAmount - campaign.pledgedAmount)),
+    status: progress.status,
+    percentFunded: progress.percentFunded,
+    pledgeCount: progress.pledgeCount,
+    contributorCount,
   };
 }

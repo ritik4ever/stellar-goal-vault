@@ -1,5 +1,7 @@
 import compression from 'compression';
 import cors from 'cors';
+import { LRUCache } from 'lru-cache';
+import { randomUUID } from 'crypto';
 import 'dotenv/config';
 import express, { Request, Response } from 'express';
 import helmet from 'helmet';
@@ -32,6 +34,7 @@ import {
   claimCampaign,
   createCampaign,
   getCampaign,
+  getCampaignAnalytics,
   getCampaignWithProgress,
   getContributorSummary,
   getGlobalStats,
@@ -42,6 +45,7 @@ import {
   listCampaigns,
   listContributorPledges,
   type ListCampaignsOptions,
+  reconcileCampaignPledgeTotals,
   reconcileOnChainPledge,
   refundContributor,
   restoreCampaign,
@@ -59,12 +63,16 @@ import {
 } from './services/webhookService';
 import { fetchOpenIssues } from './services/openIssues';
 import { ensureSorobanRefundConfig, verifyRefundTransaction } from './services/sorobanRpc';
+
 import { AppError, ApiErrorResponse } from './types/errors';
 import {
   campaignIdSchema,
   claimCampaignPayloadSchema,
   createCampaignPayloadSchema,
   createPledgePayloadSchema,
+  parseCampaignAnalyticsQuery,
+  parseCampaignDetailQuery,
+  parseEmptyBody,
   parseHistoryPaginationQuery,
   parsePledgeListPaginationQuery,
   parseTimelineQuery,
@@ -75,6 +83,7 @@ import {
   parseCampaignListQuery,
   normalizeQueryValue,
   parseContributorPledgesQuery,
+  parseHealthPaginationQuery,
 } from './validation/schemas';
 import { generateOpenApiDocument } from './openapi';
 import { logError, logInfo, logger, summarizeSecretConfig } from './logger';
@@ -117,32 +126,74 @@ app.use(
   }),
 );
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      const isDev = process.env.NODE_ENV !== 'production';
-      if (
-        !origin ||
-        config.corsAllowedOrigins.includes(origin) ||
-        config.corsAllowedOrigins.includes('*') ||
-        (isDev && config.corsAllowedOrigins.length === 0)
-      ) {
-        callback(null, true);
-      } else {
-        callback(new Error('Not allowed by CORS'));
-      }
-    },
-    credentials: true,
-    exposedHeaders: [
-      'X-Total-Count',
-      'X-RateLimit-Limit',
-      'X-RateLimit-Remaining',
-      'X-RateLimit-Reset',
-      'X-Request-Id',
-      'Retry-After',
-    ],
-  }),
-);
+export const CORS_ABUSE_MAX_VIOLATIONS = config.corsAbuseMaxViolations;
+export const CORS_MAX_AGE_SECONDS = config.corsMaxAge;
+
+const corsAbuseBuckets = new LRUCache<string, { count: number; resetAt: number }>({
+  max: 5000,
+});
+
+export function clearCorsAbuseCache() {
+  corsAbuseBuckets.clear();
+}
+
+const corsMiddlewareHandler = cors({
+  origin: (origin, callback) => {
+    const isDev = process.env.NODE_ENV !== 'production';
+    if (
+      !origin ||
+      config.corsAllowedOrigins.includes(origin) ||
+      config.corsAllowedOrigins.includes('*') ||
+      (isDev && config.corsAllowedOrigins.length === 0)
+    ) {
+      callback(null, true);
+    } else {
+      callback(new Error('Not allowed by CORS'));
+    }
+  },
+  credentials: true,
+  maxAge: CORS_MAX_AGE_SECONDS,
+  exposedHeaders: [
+    'X-Total-Count',
+    'X-RateLimit-Limit',
+    'X-RateLimit-Remaining',
+    'X-RateLimit-Reset',
+    'X-Request-Id',
+    'Retry-After',
+  ],
+});
+
+app.use((req: Request, res: Response, next: express.NextFunction) => {
+  const origin = req.headers.origin;
+  const clientIp = req.ip;
+
+  const isDev =
+    process.env.NODE_ENV === 'development' ||
+    (process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test');
+
+  if (!isDev && clientIp && origin) {
+    const key = `cors-abuse:${clientIp}`;
+    const now = Date.now();
+    const current = corsAbuseBuckets.get(key);
+    if (current && now < current.resetAt && current.count >= CORS_ABUSE_MAX_VIOLATIONS) {
+      const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.setHeader('X-RateLimit-Limit', String(CORS_ABUSE_MAX_VIOLATIONS));
+      res.setHeader('X-RateLimit-Remaining', '0');
+      res.setHeader('X-RateLimit-Reset', String(Math.ceil(current.resetAt / 1000)));
+      return res.status(429).json({
+        success: false,
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'CORS policy abuse limit exceeded. Please retry shortly.',
+          requestId: (req as RequestWithId).requestId,
+        },
+      });
+    }
+  }
+
+  return corsMiddlewareHandler(req, res, next);
+});
 
 app.use(compression({ threshold: 1024 }));
 
@@ -173,8 +224,6 @@ if (process.env.NODE_ENV === 'production') {
 if (process.env.NODE_ENV === 'production') {
   app.use(cacheMiddleware(300));
 }
-
-import { LRUCache } from 'lru-cache';
 
 const rateLimitBuckets = new LRUCache<string, { count: number; resetAt: number }>({
   max: 5000,
@@ -265,7 +314,15 @@ function parseCampaignId(
 
   const parsed = campaignIdSchema.safeParse(campaignIdRaw);
   if (!parsed.success) {
-    return { ok: false, issues: parsed.error.issues };
+    // Path parameters have no Zod path of their own, so a schema-level
+    // refinement would surface as `field: "body"` in the error envelope.
+    // Label the failure with the actual parameter name instead.
+    return {
+      ok: false,
+      issues: parsed.error.issues.map((issue) =>
+        issue.path.length > 0 ? issue : { ...issue, path: ['id'] },
+      ),
+    };
   }
 
   return { ok: true, value: parsed.data };
@@ -298,6 +355,7 @@ export function parseCampaignListFilters(query: {
   search?: unknown;
   includeDeleted?: unknown;
   sort?: unknown;
+  sortBy?: unknown;
   order?: unknown;
 }): {
   asset?: string;
@@ -312,9 +370,10 @@ export function parseCampaignListFilters(query: {
     'deadline',
     'pledgedAmount',
     'targetAmount',
+    'percentFunded',
   ];
   const VALID_ORDERS: SortOrder[] = ['asc', 'desc'];
-  const rawSort = normalizeQueryValue(query.sort);
+  const rawSort = normalizeQueryValue(query.sortBy) ?? normalizeQueryValue(query.sort);
   const rawOrder = normalizeQueryValue(query.order);
 
   if (rawSort && !VALID_SORT_FIELDS.includes(rawSort as CampaignSortField)) {
@@ -357,89 +416,27 @@ export function filterCampaignList(
   });
 }
 
-app.get('/api/health', (_req: Request, res: Response) => {
-  const start = process.hrtime();
-  const database = checkDbHealth();
-  const indexer = getIndexerStatus();
-
-  // Operators distinguish healthy-but-idle from stale/failing via indexer.freshness.
-  // Degrade when DB is down or indexer is stale/failing (isHealthy already encodes this).
-  const healthy = database.reachable && indexer.isHealthy;
-
-  const end = process.hrtime(start);
-  const latencyMs = Number(((end[0] * 1e9 + end[1]) / 1e6).toFixed(3));
-
-  logInfo('health_check', {
-    operation: 'health_check_shallow',
-    outcome: healthy ? 'success' : 'failure',
-    latency_ms: latencyMs,
-    db_reachable: database.reachable,
-    indexer_healthy: indexer.isHealthy,
-    indexer_freshness: indexer.freshness,
-    indexer_lag_ms: indexer.lagMs,
-  });
-
-  const memUsage = process.memoryUsage();
-  const memory = {
-    rss: memUsage.rss,
-    heapUsed: memUsage.heapUsed,
-    heapTotal: memUsage.heapTotal,
-    external: memUsage.external,
-  };
-
-  res.status(healthy ? 200 : 503).json({
-    service: 'stellar-goal-vault-backend',
-    status: healthy ? 'ok' : 'degraded',
-    timestamp: new Date().toISOString(),
-    uptimeSeconds: Number(process.uptime().toFixed(3)),
-    database,
-    indexer,
-    memory,
-  });
-});
-
-app.get('/api/health/deep', applyRateLimit(1000), async (_req: Request, res: Response) => {
+app.get('/api/health', (req: Request, res: Response, next: express.NextFunction) => {
   const start = process.hrtime();
   try {
     const database = checkDbHealth();
-    const hasContractId = !!config.contractId;
-    let sorobanHealthy = false;
-
-    try {
-      if (config.sorobanRpcUrl) {
-        const response = await fetch(config.sorobanRpcUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            method: 'getHealth',
-            id: 1,
-          }),
-          signal: AbortSignal.timeout(5000),
-        });
-        sorobanHealthy = response.ok || response.status < 500;
-      }
-    } catch {
-      sorobanHealthy = false;
-    }
-
     const indexer = getIndexerStatus();
-    // Align overall with component.indexer.status (isHealthy includes freshness/lag).
-    const allHealthy = database.reachable && hasContractId && sorobanHealthy && indexer.isHealthy;
+
+    // Operators distinguish healthy-but-idle from stale/failing via indexer.freshness.
+    // Degrade when DB is down or indexer is stale/failing (isHealthy already encodes this).
+    const healthy = database.reachable && indexer.isHealthy;
 
     const end = process.hrtime(start);
     const latencyMs = Number(((end[0] * 1e9 + end[1]) / 1e6).toFixed(3));
 
     logInfo('health_check', {
-      operation: 'health_check_deep',
-      outcome: allHealthy ? 'success' : 'failure',
+      operation: 'health_check_shallow',
+      outcome: healthy ? 'success' : 'failure',
       latency_ms: latencyMs,
       db_reachable: database.reachable,
-      soroban_healthy: sorobanHealthy,
       indexer_healthy: indexer.isHealthy,
       indexer_freshness: indexer.freshness,
       indexer_lag_ms: indexer.lagMs,
-      has_contract_id: hasContractId,
     });
 
     const memUsage = process.memoryUsage();
@@ -450,12 +447,100 @@ app.get('/api/health/deep', applyRateLimit(1000), async (_req: Request, res: Res
       external: memUsage.external,
     };
 
-    res.status(allHealthy ? 200 : 503).json({
-      overall: allHealthy ? 'up' : 'down',
+    res.status(healthy ? 200 : 503).json({
+      service: 'stellar-goal-vault-backend',
+      status: healthy ? 'ok' : 'degraded',
       timestamp: new Date().toISOString(),
       uptimeSeconds: Number(process.uptime().toFixed(3)),
+      database,
+      indexer,
       memory,
-      components: {
+    });
+  } catch (error) {
+    const end = process.hrtime(start);
+    const latencyMs = Number(((end[0] * 1e9 + end[1]) / 1e6).toFixed(3));
+    logError(error, {
+      event: 'health_check_error',
+      operation: 'health_check_shallow',
+      outcome: 'failure',
+      latency_ms: latencyMs,
+      requestId: (req as RequestWithId).requestId,
+    });
+    return next(error);
+  }
+});
+
+app.get(
+  '/api/health/deep',
+  applyRateLimit(1000),
+  async (req: Request, res: Response, next: express.NextFunction) => {
+    const start = process.hrtime();
+    try {
+      // The deep response exposes an ordered `components` collection, so it
+      // supports bounded pagination via page/limit (defaults 1 / 20, limit capped
+      // at 100). Invalid values are rejected with 400 rather than silently
+      // clamped. The default limit exceeds the number of components, so a request
+      // without parameters returns every component exactly as before.
+      const paginationResult = parseHealthPaginationQuery({
+        page: req.query.page,
+        limit: req.query.limit,
+      });
+      if (!paginationResult.ok) {
+        sendValidationError(paginationResult.issues);
+      }
+
+      const database = checkDbHealth();
+      const hasContractId = !!config.contractId;
+      let sorobanHealthy = false;
+
+      try {
+        if (config.sorobanRpcUrl) {
+          const response = await fetch(config.sorobanRpcUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'getHealth',
+              id: 1,
+            }),
+            signal: AbortSignal.timeout(5000),
+          });
+          sorobanHealthy = response.ok || response.status < 500;
+        }
+      } catch {
+        sorobanHealthy = false;
+      }
+
+      const indexer = getIndexerStatus();
+      // Align overall with component.indexer.status (isHealthy includes freshness/lag).
+      const allHealthy = database.reachable && hasContractId && sorobanHealthy && indexer.isHealthy;
+
+      const end = process.hrtime(start);
+      const latencyMs = Number(((end[0] * 1e9 + end[1]) / 1e6).toFixed(3));
+
+      logInfo('health_check', {
+        operation: 'health_check_deep',
+        outcome: allHealthy ? 'success' : 'failure',
+        latency_ms: latencyMs,
+        db_reachable: database.reachable,
+        soroban_healthy: sorobanHealthy,
+        indexer_healthy: indexer.isHealthy,
+        indexer_freshness: indexer.freshness,
+        indexer_lag_ms: indexer.lagMs,
+        has_contract_id: hasContractId,
+      });
+
+      const memUsage = process.memoryUsage();
+      const memory = {
+        rss: memUsage.rss,
+        heapUsed: memUsage.heapUsed,
+        heapTotal: memUsage.heapTotal,
+        external: memUsage.external,
+      };
+
+      // Canonical, stable component order so a slice is deterministic across
+      // pages: page 1 + page 2 cover the set exactly once with no overlap.
+      const allComponents: Record<string, { status: 'up' | 'down'; details: unknown }> = {
         db: {
           status: database.reachable ? 'up' : 'down',
           details: database.reachable ? 'SQLite database reachable' : database.error,
@@ -474,25 +559,44 @@ app.get('/api/health/deep', applyRateLimit(1000), async (_req: Request, res: Res
           status: indexer.isHealthy ? 'up' : 'down',
           details: indexer,
         },
-      },
-    });
-  } catch (error) {
-    const end = process.hrtime(start);
-    const latencyMs = Number(((end[0] * 1e9 + end[1]) / 1e6).toFixed(3));
-    logError(error, {
-      event: 'health_check_error',
-      operation: 'health_check_deep',
-      outcome: 'failure',
-      latency_ms: latencyMs,
-    });
-    res.status(503).json({
-      overall: 'down',
-      timestamp: new Date().toISOString(),
-      error: 'Deep health check failed',
-      message: error instanceof Error ? error.message : String(error),
-    });
-  }
-});
+      };
+
+      const componentNames = Object.keys(allComponents);
+      const total = componentNames.length;
+      const { page, limit } = paginationResult;
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const pageNames = componentNames.slice((page - 1) * limit, (page - 1) * limit + limit);
+      const components = Object.fromEntries(pageNames.map((name) => [name, allComponents[name]]));
+
+      res.status(allHealthy ? 200 : 503).json({
+        overall: allHealthy ? 'up' : 'down',
+        timestamp: new Date().toISOString(),
+        uptimeSeconds: Number(process.uptime().toFixed(3)),
+        memory,
+        components,
+        pagination: {
+          total,
+          page,
+          limit,
+          totalPages,
+          hasPreviousPage: page > 1 && total > 0,
+          hasNextPage: page < totalPages,
+        },
+      });
+    } catch (error) {
+      const end = process.hrtime(start);
+      const latencyMs = Number(((end[0] * 1e9 + end[1]) / 1e6).toFixed(3));
+      logError(error, {
+        event: 'health_check_error',
+        operation: 'health_check_deep',
+        outcome: 'failure',
+        latency_ms: latencyMs,
+        requestId: (req as RequestWithId).requestId,
+      });
+      return next(error);
+    }
+  },
+);
 
 app.get('/api/campaigns', async (req: Request, res: Response, next: express.NextFunction) => {
   try {
@@ -617,18 +721,51 @@ app.get('/api/campaigns/trending', (req: Request, res: Response) => {
 
 app.get('/api/campaigns/:id', async (req: Request, res: Response, next: express.NextFunction) => {
   try {
+    // Validate the whole boundary before touching the cache or storage: the
+    // path id must be a canonical positive integer, and this read model takes
+    // no query parameters and no request body. Rejecting unknown query keys
+    // (instead of ignoring them) keeps `?pledgeLimit=50`-style requests from
+    // looking like they did something when they did not (issue #848).
     const parsedId = parseCampaignId(req.params.id);
     if (!parsedId.ok) {
       sendValidationError(parsedId.issues);
     }
 
+    const parsedQuery = parseCampaignDetailQuery(req.query as Record<string, unknown>);
+    if (!parsedQuery.ok) {
+      sendValidationError(parsedQuery.issues);
+    }
+
+    const parsedBody = parseEmptyBody(req.body);
+    if (!parsedBody.ok) {
+      sendValidationError(parsedBody.issues);
+    }
+
+    const requestId =
+      (req as RequestWithId).requestId ||
+      (req.header('x-request-id') as string) ||
+      (req.header('X-Request-Id') as string) ||
+      randomUUID();
+    (req as RequestWithId).requestId = requestId;
+    if (!res.getHeader('X-Request-Id')) {
+      res.setHeader('X-Request-Id', requestId);
+    }
+
     const cacheKey = `campaigns:detail:${parsedId.value}`;
     const cached = await getCampaignCacheEntry(cacheKey);
     if (cached) {
+      const cachedData = JSON.parse(cached) as { data: unknown };
       res.setHeader('Cache-Control', 'max-age=30');
       res.setHeader('X-Cache', 'HIT');
       res.setHeader('Content-Type', 'application/json');
-      res.send(cached);
+      // The cached payload is shared, but correlation IDs are per request.
+      res.send(JSON.stringify({ ...cachedData, requestId }));
+      logApiOutcome({
+        api: 'campaign_detail',
+        outcome: 'success',
+        campaignId: parsedId.value,
+        cache: 'hit',
+      });
       return;
     }
 
@@ -643,10 +780,62 @@ app.get('/api/campaigns/:id', async (req: Request, res: Response, next: express.
     res.setHeader('Cache-Control', 'max-age=30');
     res.setHeader('X-Cache', 'MISS');
     res.setHeader('Content-Type', 'application/json');
-    res.send(responseBody);
+    res.send(
+      JSON.stringify({
+        data: campaign,
+        requestId,
+      }),
+    );
+    logApiOutcome({
+      api: 'campaign_detail',
+      outcome: 'success',
+      campaignId: parsedId.value,
+      cache: 'miss',
+    });
   } catch (error) {
+    // Record the failure outcome with request ID and redacted context. A
+    // transient storage timeout exhausted after bounded retries is logged
+    // distinctly from a rejection so operators can tell them apart.
+    const failure = classifyRouteFailure(error);
+    logApiOutcome({
+      api: 'campaign_detail',
+      outcome: failure.outcome,
+      campaignId: typeof req.params.id === 'string' ? req.params.id : undefined,
+      errorCode: failure.errorCode,
+      reason: failure.reason,
+      failureKind: failure.failureKind,
+    });
     next(error);
   }
+});
+
+app.get('/api/campaigns/:id/analytics', (req: Request, res: Response) => {
+  // Validate the whole boundary before touching storage: the path id must be a
+  // canonical positive integer, and this read model takes no query parameters.
+  // Rejecting unknown keys (instead of ignoring them) keeps `?page=2`-style
+  // requests from looking like they did something when they did not.
+  const parsedId = parseCampaignId(req.params.id);
+  if (!parsedId.ok) {
+    sendValidationError(parsedId.issues);
+  }
+
+  const parsedQuery = parseCampaignAnalyticsQuery(req.query as Record<string, unknown>);
+  if (!parsedQuery.ok) {
+    sendValidationError(parsedQuery.issues);
+  }
+
+  const analytics = getCampaignAnalytics(parsedId.value);
+  if (!analytics) {
+    throw new AppError('Campaign not found.', 404, 'NOT_FOUND');
+  }
+
+  res.setHeader('Cache-Control', 'max-age=30');
+  res.json({
+    data: {
+      campaignId: parsedId.value,
+      ...analytics,
+    },
+  });
 });
 
 app.delete(
@@ -679,45 +868,56 @@ app.post(
   },
 );
 
-app.get('/api/campaigns/:id/pledges', (req: Request, res: Response) => {
-  const parsedId = parseCampaignId(req.params.id);
-  if (!parsedId.ok) {
-    sendValidationError(parsedId.issues);
-  }
+app.get('/api/campaigns/:id/pledges', (req: Request, res: Response, next: express.NextFunction) => {
+  try {
+    const parsedId = parseCampaignId(req.params.id);
+    if (!parsedId.ok) {
+      sendValidationError(parsedId.issues);
+    }
 
-  const paginationResult = parsePledgeListPaginationQuery({
-    page: req.query.page,
-    limit: req.query.limit,
-  });
-  if (!paginationResult.ok) {
-    sendValidationError(paginationResult.issues);
-  }
+    const paginationResult = parsePledgeListPaginationQuery({
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    if (!paginationResult.ok) {
+      sendValidationError(paginationResult.issues);
+    }
 
-  const campaign = getCampaign(parsedId.value);
-  if (!campaign) {
-    throw new AppError('Campaign not found.', 404, 'NOT_FOUND');
-  }
+    const campaign = getCampaign(parsedId.value);
+    if (!campaign) {
+      throw new AppError('Campaign not found.', 404, 'NOT_FOUND');
+    }
 
-  const { pledges, totalCount } = listCampaignPledges(parsedId.value, {
-    page: paginationResult.page,
-    limit: paginationResult.limit,
-  });
-  const totalPages = Math.max(1, Math.ceil(totalCount / paginationResult.limit));
-
-  res.setHeader('X-Total-Count', String(totalCount));
-  res.json({
-    data: pledges,
-    pagination: {
-      total: totalCount,
+    const { pledges, totalCount } = listCampaignPledges(parsedId.value, {
       page: paginationResult.page,
       limit: paginationResult.limit,
-      totalPages,
-    },
-  });
+    });
+    const totalPages = Math.max(1, Math.ceil(totalCount / paginationResult.limit));
+
+    res.setHeader('X-Total-Count', String(totalCount));
+    res.json({
+      data: pledges,
+      pagination: {
+        total: totalCount,
+        page: paginationResult.page,
+        limit: paginationResult.limit,
+        totalPages,
+        // Same navigation semantics as GET /api/campaigns: a page is only a
+        // "previous" page if there is something before it, and `hasNextPage`
+        // is derived from the bounded total, so clients never need a second
+        // request to discover the end of the collection.
+        hasPreviousPage: paginationResult.page > 1 && totalCount > 0,
+        hasNextPage: paginationResult.page < totalPages,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.post(
   '/api/campaigns',
+  applyRateLimit(WRITE_RATE_LIMIT_MAX_REQUESTS),
   validateBody(createCampaignPayloadSchema),
   async (req: Request, res: Response, next: express.NextFunction) => {
     try {
@@ -749,6 +949,7 @@ app.post(
   idempotencyMiddleware,
   validateBody(createPledgePayloadSchema),
   async (req: Request, res: Response, next: express.NextFunction) => {
+    let outcomeLogged = false;
     try {
       const parsedId = parseCampaignId(req.params.id);
       if (!parsedId.ok) {
@@ -756,10 +957,54 @@ app.post(
       }
 
       const body = req.body as z.infer<typeof createPledgePayloadSchema>;
-      const campaign = addPledge(parsedId.value, body);
+      let campaign: CampaignRecord;
+      try {
+        campaign = addPledge(parsedId.value, body);
+      } catch (error) {
+        const failure = classifyRouteFailure(error);
+        logApiOutcome({
+          api: 'pledge_create',
+          outcome: failure.outcome,
+          campaignId: parsedId.value,
+          contributor: body.contributor,
+          amount: body.amount,
+          assetCode: body.assetCode,
+          errorCode: failure.errorCode,
+          reason: failure.reason,
+          failureKind: failure.failureKind,
+        });
+        outcomeLogged = true;
+        throw error;
+      }
       await invalidateCampaignCache();
       res.status(201).json({ data: { ...campaign, progress: calculateProgress(campaign) } });
+      logApiOutcome({
+        api: 'pledge_create',
+        outcome: 'success',
+        campaignId: parsedId.value,
+        contributor: body.contributor,
+        amount: body.amount,
+        assetCode: body.assetCode,
+      });
+      outcomeLogged = true;
     } catch (error) {
+      // Validation and boundary rejections never reach addPledge; record them
+      // here so every pledge create request emits exactly one api_outcome.
+      if (!outcomeLogged) {
+        const failure = classifyRouteFailure(error);
+        const body = req.body as Partial<z.infer<typeof createPledgePayloadSchema>> | undefined;
+        logApiOutcome({
+          api: 'pledge_create',
+          outcome: failure.outcome,
+          campaignId: typeof req.params.id === 'string' ? req.params.id : undefined,
+          contributor: typeof body?.contributor === 'string' ? body.contributor : undefined,
+          amount: typeof body?.amount === 'number' ? body.amount : undefined,
+          assetCode: typeof body?.assetCode === 'string' ? body.assetCode : undefined,
+          errorCode: failure.errorCode,
+          reason: failure.reason,
+          failureKind: failure.failureKind,
+        });
+      }
       next(error);
     }
   },
@@ -777,8 +1022,34 @@ app.post(
       }
 
       const body = req.body as z.infer<typeof reconcilePledgePayloadSchema>;
-      const result = reconcileOnChainPledge(parsedId.value, body);
+      let result: ReturnType<typeof reconcileOnChainPledge>;
+      try {
+        result = reconcileOnChainPledge(parsedId.value, body);
+      } catch (error) {
+        logPledgeReconcileOutcome({
+          outcome: 'rejected',
+          source: 'route',
+          campaignId: parsedId.value,
+          transactionHash: body.transactionHash,
+          contributor: body.contributor,
+          amount: body.amount,
+          assetCode: body.assetCode,
+          errorCode: (error as { code?: string })?.code,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
       invalidateCampaignCache();
+      logPledgeReconcileOutcome({
+        outcome: 'success',
+        source: 'route',
+        campaignId: parsedId.value,
+        transactionHash: body.transactionHash,
+        contributor: body.contributor,
+        amount: body.amount,
+        assetCode: body.assetCode,
+        existing: result.existing,
+      });
       res.status(result.existing ? 200 : 201).json({
         data: {
           campaign: { ...result.campaign, progress: calculateProgress(result.campaign) },
@@ -882,6 +1153,7 @@ app.get('/api/contributors/:address/pledges', (req: Request, res: Response) => {
     page: query.page,
     limit: query.limit,
   });
+  const totalPages = Math.max(1, Math.ceil(totalCount / query.limit));
 
   res.setHeader('X-Total-Count', String(totalCount));
   res.json({
@@ -890,7 +1162,9 @@ app.get('/api/contributors/:address/pledges', (req: Request, res: Response) => {
       total: totalCount,
       page: query.page,
       limit: query.limit,
-      totalPages: Math.max(1, Math.ceil(totalCount / query.limit)),
+      totalPages,
+      hasPreviousPage: query.page > 1 && totalCount > 0,
+      hasNextPage: query.page < totalPages,
     },
   });
 });
@@ -1159,7 +1433,54 @@ app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) 
     });
   }
 
+  if (isErrorWithType(err, 'entity.parse.failed')) {
+    // The parser's message echoes fragments of the raw request body.
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'INVALID_JSON',
+        message: 'Request body is not valid JSON.',
+        requestId: (req as RequestWithId).requestId,
+      },
+    });
+  }
+
   if (isErrorWithMessage(err) && err.message === 'Not allowed by CORS') {
+    const clientIp = req.ip;
+    const isDev =
+      process.env.NODE_ENV === 'development' ||
+      (process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test');
+
+    if (!isDev && clientIp) {
+      const key = `cors-abuse:${clientIp}`;
+      const now = Date.now();
+      const current = corsAbuseBuckets.get(key);
+      let count = 1;
+      let resetAt = now + RATE_LIMIT_WINDOW_MS;
+
+      if (current && now < current.resetAt) {
+        count = current.count + 1;
+        resetAt = current.resetAt;
+      }
+      corsAbuseBuckets.set(key, { count, resetAt });
+
+      if (count > CORS_ABUSE_MAX_VIOLATIONS) {
+        const retryAfterSec = Math.max(1, Math.ceil((resetAt - now) / 1000));
+        res.setHeader('Retry-After', String(retryAfterSec));
+        res.setHeader('X-RateLimit-Limit', String(CORS_ABUSE_MAX_VIOLATIONS));
+        res.setHeader('X-RateLimit-Remaining', '0');
+        res.setHeader('X-RateLimit-Reset', String(Math.ceil(resetAt / 1000)));
+        return res.status(429).json({
+          success: false,
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'CORS policy abuse limit exceeded. Please retry shortly.',
+            requestId: (req as RequestWithId).requestId,
+          },
+        });
+      }
+    }
+
     return res.status(403).json({
       success: false,
       error: {
@@ -1172,12 +1493,24 @@ app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) 
 
   const errorWithCode = err as { statusCode?: number; code?: string };
   const statusCode = err instanceof AppError ? err.statusCode : (errorWithCode.statusCode ?? 500);
-  const code = err instanceof AppError ? err.code : (errorWithCode.code ?? 'INTERNAL_SERVER_ERROR');
+  // Only application errors (AppError, or service errors carrying a client
+  // status and code) have messages written for clients. Anything else is an
+  // unexpected exception whose text may include internals, so it is replaced
+  // with a structured code and a generic message; details go to the log only.
+  const isClientFacingError =
+    err instanceof AppError ||
+    (typeof errorWithCode.code === 'string' && statusCode >= 400 && statusCode < 500);
+  const code = isClientFacingError
+    ? (errorWithCode.code ?? 'INTERNAL_SERVER_ERROR')
+    : 'INTERNAL_SERVER_ERROR';
   const response: ApiErrorResponse = {
     success: false,
     error: {
       code,
-      message: isErrorWithMessage(err) ? err.message : 'An unexpected error occurred',
+      message:
+        isClientFacingError && isErrorWithMessage(err)
+          ? err.message
+          : 'An unexpected error occurred',
       requestId: (req as RequestWithId).requestId,
     },
   };

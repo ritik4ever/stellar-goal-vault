@@ -66,11 +66,7 @@ beforeAll(async () => {
   fs.rmSync(TEST_DB_PATH, { force: true });
   const { initCampaignStore } = await import('./services/campaignStore');
   ({ app } = await import('./index'));
-  ({
-    healthResponseSchema,
-    deepHealthResponseSchema,
-    deepHealthErrorResponseSchema,
-  } = await import('./openapi'));
+  ({ healthResponseSchema, deepHealthResponseSchema } = await import('./openapi'));
   initCampaignStore();
 });
 
@@ -81,7 +77,6 @@ afterAll(() => {
 let config: typeof import('./config')['config'];
 let healthResponseSchema: z.ZodTypeAny;
 let deepHealthResponseSchema: z.ZodTypeAny;
-let deepHealthErrorResponseSchema: z.ZodTypeAny;
 let originalContractId: string;
 let originalSorobanRpcUrl: string;
 
@@ -289,7 +284,7 @@ describe('GET /api/health/deep contract', () => {
     expect(() => deepHealthResponseSchema.parse(response.body)).not.toThrow();
   });
 
-  it('returns the error shape when the check itself throws', async () => {
+  it('routes an unexpected failure to the standard error envelope without leaking its message', async () => {
     dbHealth.impl = () => {
       throw new Error('probe exploded');
     };
@@ -297,14 +292,11 @@ describe('GET /api/health/deep contract', () => {
 
     const response = await request(app).get('/api/health/deep');
 
-    expect(response.status).toBe(503);
-    expect(response.body).toMatchObject({
-      overall: 'down',
-      error: 'Deep health check failed',
-      message: 'probe exploded',
-    });
-    expect(response.body.timestamp).toMatch(ISO_TIMESTAMP);
-    expect(() => deepHealthErrorResponseSchema.parse(response.body)).not.toThrow();
+    expect(response.status).toBe(500);
+    expect(response.body.success).toBe(false);
+    expect(response.body.error.code).toBe('INTERNAL_SERVER_ERROR');
+    expect(typeof response.body.error.requestId).toBe('string');
+    expect(JSON.stringify(response.body)).not.toContain('probe exploded');
   });
 });
 

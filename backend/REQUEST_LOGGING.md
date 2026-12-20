@@ -70,3 +70,14 @@ For operator troubleshooting guidance and runbook actions, see `OPERATOR_REQUEST
   "latencyMs": 3.12
 }
 ```
+
+
+
+Example production log:
+
+```json
+{
+  "level": "info",
+
+}
+```
