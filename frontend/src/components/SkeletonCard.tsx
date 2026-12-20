@@ -1,6 +1,9 @@
+import { useMediaQuery } from '../hooks/useMediaQuery';
+
 export function SkeletonCard() {
+  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   return (
-    <article className="campaign-card">
+    <article className={`campaign-card ${prefersReducedMotion ? "" : "animate-pulse"}`}>
       <div className="campaign-card-main">
         <div className="campaign-card-header">
           <div className="skeleton skeleton-line" style={{ width: '75%', height: 24 }} />
