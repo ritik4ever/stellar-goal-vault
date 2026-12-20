@@ -168,6 +168,24 @@ Known limit: the RPC returns at most 200 events per request. If one ledger holds
 more than 200 events for the contract, polling from that ledger cannot reach the
 rest, because the request has no pagination token yet.
 
+## Campaign detail read consistency
+
+`getCampaignWithProgress()` (`campaignStore.ts`) backs
+`GET /api/campaigns/:id`. Before reading it calls
+`reconcileCampaignPledgeTotals()`, which verifies the cached
+`campaigns.pledged_amount` against `SUM(amount)` of non-refunded `pledges`
+rows inside one transaction and repairs any drift. Derived state —
+`progress.status`, `pledgedAmount`, `pledgeCount`, and the pledge preview —
+is therefore computed from values that agree with the pledges table even
+after a partial write failure or a concurrent request (issue #1443).
+
+The whole detail read is wrapped in `withBoundedRetry()`
+(`services/boundedRetry.ts`): transient `SQLITE_BUSY`/`SQLITE_LOCKED` errors
+are retried up to 3 times with a short linear backoff, while any other
+failure stops immediately and surfaces as the route's generic 500. Retries
+are read-only plus the idempotent total repair, so they cannot duplicate
+pledge, claim, refund, or on-chain side effects (issue #1442).
+
 ## Pledge write boundary
 
 `addPledge()` (`campaignStore.ts`) writes three things in one
