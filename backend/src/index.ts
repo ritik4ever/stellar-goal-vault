@@ -63,10 +63,7 @@ import {
 } from './services/webhookService';
 import { fetchOpenIssues } from './services/openIssues';
 import { ensureSorobanRefundConfig, verifyRefundTransaction } from './services/sorobanRpc';
-import {
-  classifyRouteFailure,
-  logApiOutcome,
-} from './services/apiOutcomeObservability';
+
 import { AppError, ApiErrorResponse } from './types/errors';
 import {
   campaignIdSchema,
@@ -1025,8 +1022,34 @@ app.post(
       }
 
       const body = req.body as z.infer<typeof reconcilePledgePayloadSchema>;
-      const result = reconcileOnChainPledge(parsedId.value, body);
+      let result: ReturnType<typeof reconcileOnChainPledge>;
+      try {
+        result = reconcileOnChainPledge(parsedId.value, body);
+      } catch (error) {
+        logPledgeReconcileOutcome({
+          outcome: 'rejected',
+          source: 'route',
+          campaignId: parsedId.value,
+          transactionHash: body.transactionHash,
+          contributor: body.contributor,
+          amount: body.amount,
+          assetCode: body.assetCode,
+          errorCode: (error as { code?: string })?.code,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
       invalidateCampaignCache();
+      logPledgeReconcileOutcome({
+        outcome: 'success',
+        source: 'route',
+        campaignId: parsedId.value,
+        transactionHash: body.transactionHash,
+        contributor: body.contributor,
+        amount: body.amount,
+        assetCode: body.assetCode,
+        existing: result.existing,
+      });
       res.status(result.existing ? 200 : 201).json({
         data: {
           campaign: { ...result.campaign, progress: calculateProgress(result.campaign) },

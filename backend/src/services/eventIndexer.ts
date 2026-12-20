@@ -11,6 +11,10 @@ import {
   writeIndexerCursor,
 } from './eventIndexerCursor';
 import { redactReference } from './indexerBackfill';
+import {
+  isRpcConfirmationTimeout,
+  logPledgeReconcileOutcome,
+} from './pledgeReconciliationObservability';
 import { isConfirmed } from './indexerReorgHandler';
 import dotenv from 'dotenv';
 import { config } from '../config';
@@ -94,25 +98,48 @@ export interface SorobanEvent {
   [key: string]: unknown;
 }
 
+const FETCH_EVENTS_TIMEOUT_MS = 10_000;
+
 async function fetchSorobanEvents(
   startLedger: number,
 ): Promise<{ events: SorobanEvent[]; latestLedger: number }> {
   if (!CONTRACT_ID) return { events: [], latestLedger: 0 };
-  const res = await axios.post(
-    SOROBAN_RPC_URL,
-    {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'getEvents',
-      params: {
-        contractIds: [CONTRACT_ID],
-        startLedger,
-        filters: [],
-        limit: 200,
+  let res: Awaited<ReturnType<typeof axios.post>>;
+  try {
+    res = await axios.post(
+      SOROBAN_RPC_URL,
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getEvents',
+        params: {
+          contractIds: [CONTRACT_ID],
+          startLedger,
+          filters: [],
+          limit: 200,
+        },
       },
-    },
-    { headers: { 'Content-Type': 'application/json' }, timeout: 10_000 },
-  );
+      { headers: { 'Content-Type': 'application/json' }, timeout: FETCH_EVENTS_TIMEOUT_MS },
+    );
+  } catch (err) {
+    // The getEvents poll is the confirmation lookup for on-chain pledges: a
+    // timeout here can mean pledge transactions already succeeded on-chain but
+    // cannot be reconciled until a later poll succeeds. Record it as a
+    // distinct, actionable outcome so operators can tell it apart from a
+    // reconciliation rejection (issue #1454).
+    if (isRpcConfirmationTimeout(err)) {
+      logPledgeReconcileOutcome({
+        outcome: 'rpc_timeout',
+        source: 'rpc_lookup',
+        rpcMethod: 'getEvents',
+        startLedger,
+        latestLedger: lastKnownLedger ?? undefined,
+        timeoutMs: FETCH_EVENTS_TIMEOUT_MS,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+    throw err;
+  }
 
   // Treat an incomplete response as a failed poll, not as "no events": moving
   // on quietly would skip every event the page was supposed to contain.
@@ -332,21 +359,52 @@ function handleParsedEvent(parsed: ParsedEvent): HandleResult {
           },
           config.logLevel,
         );
+        logPledgeReconcileOutcome({
+          outcome: 'rejected',
+          source: 'indexer',
+          campaignId: parsed.campaignId,
+          transactionHash: parsed.blockchainMetadata.txHash,
+          contributor: parsed.actor,
+          amount: parsed.amount,
+          ledger: parsed.ledger,
+          reason: 'unknown_campaign',
+        });
         return { outcome: 'rejected', reason: 'unknown_campaign' };
       }
 
       if (parsed.blockchainMetadata.txHash) {
         try {
-          reconcileOnChainPledge(parsed.campaignId, {
+          const reconciled = reconcileOnChainPledge(parsed.campaignId, {
             contributor: parsed.actor!,
             amount: parsed.amount!,
             transactionHash: parsed.blockchainMetadata.txHash,
             confirmedAt: parsed.timestamp,
           });
+          logPledgeReconcileOutcome({
+            outcome: 'success',
+            source: 'indexer',
+            campaignId: parsed.campaignId,
+            transactionHash: parsed.blockchainMetadata.txHash,
+            contributor: parsed.actor,
+            amount: parsed.amount,
+            existing: reconciled.existing,
+            ledger: parsed.ledger,
+          });
         } catch (reconcileErr: unknown) {
           // TRANSACTION_HASH_CONFLICT means already reconciled — that's fine
           const errorWithCode = reconcileErr as { code?: string };
           if (errorWithCode?.code === 'TRANSACTION_HASH_CONFLICT') {
+            logPledgeReconcileOutcome({
+              outcome: 'rejected',
+              source: 'indexer',
+              campaignId: parsed.campaignId,
+              transactionHash: parsed.blockchainMetadata.txHash,
+              contributor: parsed.actor,
+              amount: parsed.amount,
+              errorCode: 'TRANSACTION_HASH_CONFLICT',
+              reason: 'already_reconciled',
+              ledger: parsed.ledger,
+            });
             return { outcome: 'rejected', reason: 'already_reconciled' }; // Don't double-record
           }
           // Storage errors (locked database, I/O) are transient: retry the event.
@@ -358,6 +416,17 @@ function handleParsedEvent(parsed: ParsedEvent): HandleResult {
             { event: 'soroban_reconcile_error', campaignId: parsed.campaignId },
             config.logLevel,
           );
+          logPledgeReconcileOutcome({
+            outcome: 'rejected',
+            source: 'indexer',
+            campaignId: parsed.campaignId,
+            transactionHash: parsed.blockchainMetadata.txHash,
+            contributor: parsed.actor,
+            amount: parsed.amount,
+            errorCode: errorWithCode?.code,
+            reason: 'reconcile_failed',
+            ledger: parsed.ledger,
+          });
           return { outcome: 'rejected', reason: 'reconcile_failed' };
         }
       }
