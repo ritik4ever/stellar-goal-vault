@@ -918,7 +918,14 @@ registry.registerPath({
   path: '/api/campaigns/{id}/claim',
   tags: ['Campaigns'],
   summary: 'Claim a campaign',
-  description: 'Claims funds for a successfully funded campaign after the deadline.',
+  description:
+    'Claims funds for a successfully funded campaign after the deadline. ' +
+    'Boundary behavior: the campaign must be funded (pledgedAmount >= targetAmount) ' +
+    'and the deadline must be strictly in the past — a campaign funded exactly ' +
+    'at its deadline is not claimable at that instant and becomes claimable one ' +
+    'millisecond later. Only the campaign creator may claim, and a campaign can ' +
+    'be claimed exactly once: a repeated or concurrent claim is refused with ' +
+    '409 CAMPAIGN_ALREADY_CLAIMED and records no second claim event.',
   request: {
     params: z.object({ id: campaignIdParamSchema }),
     body: {
@@ -933,6 +940,7 @@ registry.registerPath({
     },
     400: validationErrorResponse,
     404: notFoundResponse,
+    409: { description: 'Campaign is already claimed (CAMPAIGN_ALREADY_CLAIMED)' },
     413: payloadTooLargeResponse,
     429: { description: 'Rate limit exceeded' },
   },

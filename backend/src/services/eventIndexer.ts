@@ -98,65 +98,69 @@ export interface SorobanEvent {
   [key: string]: unknown;
 }
 
-const FETCH_EVENTS_TIMEOUT_MS = 10_000;
+
 
 async function fetchSorobanEvents(
   startLedger: number,
 ): Promise<{ events: SorobanEvent[]; latestLedger: number }> {
   if (!CONTRACT_ID) return { events: [], latestLedger: 0 };
-  let res: Awaited<ReturnType<typeof axios.post>>;
-  try {
-    res = await axios.post(
-      SOROBAN_RPC_URL,
-      {
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'getEvents',
-        params: {
-          contractIds: [CONTRACT_ID],
-          startLedger,
-          filters: [],
-          limit: 200,
+
+  for (let attempt = 1; attempt <= RPC_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const res = await axios.post(
+        SOROBAN_RPC_URL,
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'getEvents',
+          params: {
+            contractIds: [CONTRACT_ID],
+            startLedger,
+            filters: [],
+            limit: 200,
+          },
         },
-      },
-      { headers: { 'Content-Type': 'application/json' }, timeout: FETCH_EVENTS_TIMEOUT_MS },
-    );
-  } catch (err) {
-    // The getEvents poll is the confirmation lookup for on-chain pledges: a
-    // timeout here can mean pledge transactions already succeeded on-chain but
-    // cannot be reconciled until a later poll succeeds. Record it as a
-    // distinct, actionable outcome so operators can tell it apart from a
-    // reconciliation rejection (issue #1454).
-    if (isRpcConfirmationTimeout(err)) {
-      logPledgeReconcileOutcome({
-        outcome: 'rpc_timeout',
-        source: 'rpc_lookup',
-        rpcMethod: 'getEvents',
-        startLedger,
-        latestLedger: lastKnownLedger ?? undefined,
-        timeoutMs: FETCH_EVENTS_TIMEOUT_MS,
-        reason: err instanceof Error ? err.message : String(err),
-      });
+        { headers: { 'Content-Type': 'application/json' }, timeout: 10_000 },
+      );
+
+      // Treat an incomplete response as a failed poll, not as "no events": moving
+      // on quietly would skip every event the page was supposed to contain.
+      const result = res.data?.result;
+      if (result == null || typeof result !== 'object') {
+        throw new Error('soroban getEvents: malformed RPC response');
+      }
+      const latestLedger = Number(result.latestLedger);
+      if (!Number.isFinite(latestLedger)) {
+        throw new Error('soroban getEvents: response is missing latestLedger');
+      }
+      lastKnownLedger = latestLedger;
+
+      if (Array.isArray(result.events)) {
+        return { events: result.events as SorobanEvent[], latestLedger };
+      }
+      return { events: [], latestLedger };
+    } catch (error) {
+      if (attempt === RPC_MAX_ATTEMPTS || !isRetryableRpcError(error)) {
+        throw error;
+      }
+      logInfo(
+        'soroban_rpc_retry',
+        {
+          message: `Soroban getEvents attempt ${attempt}/${RPC_MAX_ATTEMPTS} failed; retrying.`,
+          rpcMethod: 'getEvents',
+          startLedger,
+          attempt,
+          maxAttempts: RPC_MAX_ATTEMPTS,
+          reason: error instanceof Error ? error.message : String(error),
+        },
+        config.logLevel,
+      );
+      await rpcRetryDelay(attempt);
     }
-    throw err;
   }
 
-  // Treat an incomplete response as a failed poll, not as "no events": moving
-  // on quietly would skip every event the page was supposed to contain.
-  const result = res.data?.result;
-  if (result == null || typeof result !== 'object') {
-    throw new Error('soroban getEvents: malformed RPC response');
-  }
-  const latestLedger = Number(result.latestLedger);
-  if (!Number.isFinite(latestLedger)) {
-    throw new Error('soroban getEvents: response is missing latestLedger');
-  }
-  lastKnownLedger = latestLedger;
-
-  if (Array.isArray(result.events)) {
-    return { events: result.events as SorobanEvent[], latestLedger };
-  }
-  return { events: [], latestLedger };
+  // Unreachable: the loop either returns or throws.
+  throw new Error('soroban getEvents: exhausted retries');
 }
 
 // ---------------------------------------------------------------------------
