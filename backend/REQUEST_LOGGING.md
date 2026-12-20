@@ -104,3 +104,14 @@ For operator troubleshooting guidance and runbook actions, see `OPERATOR_REQUEST
   "duration_ms": 3.2
 }
 ```
+
+
+
+Example production log:
+
+```json
+{
+  "level": "info",
+
+}
+```

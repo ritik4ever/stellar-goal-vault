@@ -54,6 +54,7 @@ import { useToast } from './hooks/useToast';
 import { useOpenGraph } from './hooks/useOpenGraph';
 import { useCampaignShareCard } from './components/CampaignShareCard';
 import { didCampaignBecomeFunded } from './lib/fundingCelebration';
+import { safeErrorMessage } from './lib/signingErrors';
 import { appendUniqueCampaigns } from './lib/campaignListPagination';
 import { mergeCampaignDetail, mergeHistoryPages } from './lib/campaignDetailLoading';
 import { ApiError, AppConfig, Campaign, CampaignEvent, OpenIssue } from './types/campaign';
@@ -89,13 +90,9 @@ function round(value: number): number {
 }
 
 function getErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
-  }
-  if (typeof error === 'string' && error.trim().length > 0) {
-    return error;
-  }
-  return 'Something went wrong.';
+  // Wallet/RPC failures already carry authored, recoverable messages; anything
+  // else is still scrubbed so a stray SDK message cannot expose XDR or a seed.
+  return safeErrorMessage(error, 'Something went wrong.');
 }
 
 function toApiError(error: unknown): ApiError {
@@ -107,7 +104,7 @@ function toApiError(error: unknown): ApiError {
     };
 
     return {
-      message: maybeError.message || 'Something went wrong.',
+      message: safeErrorMessage(maybeError, 'Something went wrong.'),
       code: maybeError.code,
       details: maybeError.details,
       requestId: maybeError.requestId,
@@ -115,7 +112,7 @@ function toApiError(error: unknown): ApiError {
   }
 
   if (typeof error === 'string') {
-    return { message: error };
+    return { message: safeErrorMessage(error, 'Something went wrong.') };
   }
 
   return { message: 'Something went wrong.' };
@@ -158,6 +155,7 @@ function App() {
   const activeSearchRef = useRef('');
   const activeSortRef = useRef<string>('newest');
   const activeOrderRef = useRef<string>('desc');
+  const campaignRequestRef = useRef(0);
   const [searchParams] = useSearchParams();
   const campaignParam = searchParams.get('campaign');
   const [issues, setIssues] = useState<OpenIssue[]>([]);
@@ -214,6 +212,7 @@ function App() {
     sort = activeSortRef.current,
     order = activeOrderRef.current,
   ): Promise<Awaited<ReturnType<typeof listCampaigns>>> {
+    const requestId = ++campaignRequestRef.current;
     const response = await listCampaigns({
       search: searchQuery,
       page,
@@ -221,6 +220,13 @@ function App() {
       sort,
       order,
     });
+
+    // A newer refresh/search may have superseded this page while it was in
+    // flight. Ignore the stale response so it cannot overwrite newer state or
+    // reintroduce rows from a previous pagination sequence.
+    if (requestId !== campaignRequestRef.current) {
+      return response;
+    }
 
     setCampaigns((current) =>
       append ? appendUniqueCampaigns(current, response.data) : response.data,
@@ -764,8 +770,16 @@ function App() {
           </div>
         </div>
         <p className="hero-copy">{t('app.description')}</p>
-        {actionError ? <p className="form-error">{actionError.message}</p> : null}
-        {actionMessage ? <p className="form-success">{actionMessage}</p> : null}
+        {actionError ? (
+          <p className="form-error" role="alert" aria-live="assertive">
+            {actionError.message}
+          </p>
+        ) : null}
+        {actionMessage ? (
+          <p className="form-success" role="status" aria-live="polite">
+            {actionMessage}
+          </p>
+        ) : null}
       </section>
 
       <section className="metric-grid animate-fade-in">
