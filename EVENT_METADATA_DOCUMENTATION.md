@@ -62,6 +62,20 @@ interface BlockchainMetadata {
   - `token_balance` (`i128`): Campaign's token balance after this pledge
   - `contributor_total` (`i128`): Contributor's total pledged amount for this token
   - `pledged_at` (`u64`): Ledger timestamp when pledge was recorded
+- **Ordering**: each committed `contribute` call publishes the legacy
+  `("Goal", "Pledge")` mirror first, then this canonical
+  `("Goal", "Pledged")` event, only after all validation, the token transfer,
+  and storage writes succeed. Rejected calls publish nothing.
+- **Committed-state agreement**: after the call, `total_pledged` equals the
+  campaign's `pledged_amount` and the sum of per-token balances,
+  `token_balance` equals the campaign's stored balance for `token`, and
+  `contributor_total` equals the stored contribution record for
+  `(campaign_id, contributor, token)`.
+- **Replay**: apply only the canonical `Pledged` event so each committed change
+  is reconstructed once, ordered by ledger/event position. Do not deduplicate on
+  `campaign_id` + `contributor` + `pledged_at`: multiple committed pledges can
+  share a ledger timestamp. Use transaction hash + event index (or ledger +
+  event index).
 
 ## Database Schema Changes
 

@@ -2746,6 +2746,233 @@ mod tests {
         assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 300);
     }
 
+    // ── SGV-2026-109: contribution events match committed state ──────────────
+    // A consumer that only sees the event log must be able to replay each
+    // committed pledge once and reconstruct both the contributor's recorded
+    // balance and the campaign's total from the ordered events. Every committed
+    // pledge publishes the legacy mirror first and the canonical structured
+    // event second, only after all storage writes succeed; rejected pledges
+    // publish nothing.
+
+    #[test]
+    fn test_contribution_events_reconstruct_committed_contributor_and_campaign_totals() {
+        use soroban_sdk::FromVal;
+
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &alice, 1_000);
+        StellarAssetClient::new(&env, &token).mint(&bob, &1_000);
+        let client = deploy_contract(&env);
+        let token_client = TokenClient::new(&env, &token);
+
+        let campaign_id = client.create_campaign(
+            &creator,
+            &soroban_sdk::vec![&env, token.clone()],
+            &1_000_i128,
+            &(env.ledger().timestamp() + 1_000),
+            &String::from_str(&env, "contribution event replay"),
+            &0_i128,
+            &soroban_sdk::vec![&env],
+            &0_u32,
+        );
+
+        // Three separate committed calls, all in the same ledger timestamp.
+        // Alice pledges twice so her per-token total accumulates; Bob joins once.
+        let steps: [(Address, i128, i128, i128, u32); 3] = [
+            (alice.clone(), 250, 250, 250, 1),
+            (alice.clone(), 150, 400, 400, 1),
+            (bob.clone(), 600, 600, 1_000, 2),
+        ];
+
+        let mut replayed: std::vec::Vec<CampaignPledgedEvent> = std::vec::Vec::new();
+
+        for (contributor, amount, expected_contributor_total, expected_total, expected_count) in
+            steps.iter()
+        {
+            client.contribute(&campaign_id, contributor, &token, amount);
+
+            let emitted = env.events().all().filter_by_contract(&client.address);
+            assert_eq!(
+                emitted.events().len(),
+                2,
+                "a committed contribute must publish exactly Pledge then Pledged"
+            );
+
+            let legacy = goal_events(&env, soroban_sdk::symbol_short!("Pledge"));
+            let structured = goal_events(&env, soroban_sdk::symbol_short!("Pledged"));
+            assert_eq!(legacy.len(), 1);
+            assert_eq!(structured.len(), 1);
+            assert!(
+                legacy[0].0 < structured[0].0,
+                "legacy Pledge mirror must be published before the structured Pledged event"
+            );
+
+            let legacy_ev = CampaignPledged::from_val(&env, &Val::from_val(&env, &legacy[0].1));
+            assert_eq!(legacy_ev.campaign_id, campaign_id);
+            assert_eq!(&legacy_ev.contributor, contributor);
+            assert_eq!(legacy_ev.token, token);
+            assert_eq!(legacy_ev.amount, *amount);
+
+            let ev = CampaignPledgedEvent::from_val(&env, &Val::from_val(&env, &structured[0].1));
+            assert_eq!(ev.campaign_id, campaign_id);
+            assert_eq!(&ev.contributor, contributor);
+            assert_eq!(ev.token, token);
+            assert_eq!(ev.amount, *amount);
+            assert_eq!(ev.total_pledged, *expected_total);
+            assert_eq!(ev.contributor_count, *expected_count);
+            assert_eq!(ev.token_balance, *expected_total);
+            assert_eq!(ev.contributor_total, *expected_contributor_total);
+            assert_eq!(ev.pledged_at, env.ledger().timestamp());
+
+            // Event payload agrees with committed storage and token balances.
+            let campaign = client.get_campaign(&campaign_id);
+            assert_eq!(campaign.pledged_amount, ev.total_pledged);
+            assert_eq!(campaign.contributor_count, ev.contributor_count);
+            assert_eq!(
+                client.get_campaign_token_balance(&campaign_id, &token),
+                ev.token_balance
+            );
+            assert_eq!(
+                client.get_contribution(&campaign_id, contributor, &token),
+                ev.contributor_total
+            );
+            assert_eq!(token_client.balance(&client.address), ev.total_pledged);
+            assert_eq!(
+                token_client.balance(contributor),
+                1_000 - ev.contributor_total
+            );
+
+            replayed.push(ev);
+        }
+
+        // Replaying the canonical events in emission order applies each
+        // committed pledge exactly once and reproduces stored balances.
+        assert_eq!(replayed.len(), 3);
+        assert!(
+            replayed
+                .iter()
+                .all(|ev| ev.pledged_at == env.ledger().timestamp()),
+            "all pledges share one ledger timestamp; ordering must come from emission position"
+        );
+
+        let mut campaign_total = 0_i128;
+        let mut alice_total = 0_i128;
+        let mut bob_total = 0_i128;
+        for ev in &replayed {
+            campaign_total += ev.amount;
+            assert_eq!(ev.total_pledged, campaign_total);
+            assert_eq!(ev.token_balance, campaign_total);
+            if ev.contributor == alice {
+                alice_total += ev.amount;
+                assert_eq!(ev.contributor_total, alice_total);
+            } else {
+                assert_eq!(ev.contributor, bob);
+                bob_total += ev.amount;
+                assert_eq!(ev.contributor_total, bob_total);
+            }
+        }
+
+        assert_eq!(campaign_total, 1_000);
+        assert_eq!(alice_total, 400);
+        assert_eq!(bob_total, 600);
+        assert_eq!(
+            client.get_campaign(&campaign_id).pledged_amount,
+            campaign_total
+        );
+        assert_eq!(
+            client.get_contribution(&campaign_id, &alice, &token),
+            alice_total
+        );
+        assert_eq!(
+            client.get_contribution(&campaign_id, &bob, &token),
+            bob_total
+        );
+    }
+
+    #[test]
+    fn test_rejected_contribution_after_commit_emits_no_event_and_preserves_totals() {
+        use soroban_sdk::FromVal;
+
+        let env = test_env();
+        env.mock_all_auths();
+
+        let creator = Address::generate(&env);
+        let contributor = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = deploy_token(&env, &admin, &contributor, 1_000);
+        let client = deploy_contract(&env);
+        let token_client = TokenClient::new(&env, &token);
+
+        let campaign_id = client.create_campaign(
+            &creator,
+            &soroban_sdk::vec![&env, token.clone()],
+            &1_000_i128,
+            &(env.ledger().timestamp() + 1_000),
+            &String::from_str(&env, "contribution rejection events"),
+            &0_i128,
+            &soroban_sdk::vec![&env],
+            &0_u32,
+        );
+
+        client.contribute(&campaign_id, &contributor, &token, &400);
+
+        // 400 + 700 exceeds the campaign target, so this call must revert
+        // before writing anything or publishing any event.
+        assert!(
+            client
+                .try_contribute(&campaign_id, &contributor, &token, &700)
+                .is_err(),
+            "contribution over the remaining target must be rejected"
+        );
+        assert!(
+            env.events()
+                .all()
+                .filter_by_contract(&client.address)
+                .events()
+                .is_empty(),
+            "a rejected contribution must not publish Pledge or Pledged"
+        );
+
+        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 400);
+        assert_eq!(
+            client.get_contribution(&campaign_id, &contributor, &token),
+            400
+        );
+        assert_eq!(client.get_campaign_token_balance(&campaign_id, &token), 400);
+        assert_eq!(token_client.balance(&contributor), 600);
+        assert_eq!(token_client.balance(&client.address), 400);
+
+        // A subsequent valid pledge commits and emits the cumulative totals
+        // once, including the prior 400.
+        client.contribute(&campaign_id, &contributor, &token, &600);
+        let committed = goal_events(&env, soroban_sdk::symbol_short!("Pledged"));
+        assert_eq!(committed.len(), 1);
+        let ev = CampaignPledgedEvent::from_val(&env, &Val::from_val(&env, &committed[0].1));
+        assert_eq!(ev.amount, 600);
+        assert_eq!(ev.contributor_total, 1_000);
+        assert_eq!(ev.total_pledged, 1_000);
+        assert_eq!(ev.token_balance, 1_000);
+        assert_eq!(ev.contributor_count, 1);
+        assert_eq!(ev.pledged_at, env.ledger().timestamp());
+
+        assert_eq!(client.get_campaign(&campaign_id).pledged_amount, 1_000);
+        assert_eq!(
+            client.get_contribution(&campaign_id, &contributor, &token),
+            1_000
+        );
+        assert_eq!(
+            client.get_campaign_token_balance(&campaign_id, &token),
+            1_000
+        );
+        assert_eq!(token_client.balance(&contributor), 0);
+        assert_eq!(token_client.balance(&client.address), 1_000);
+    }
+
     // ── #192: deadline extension governance tests ─────────────────────────────
 
     #[test]
