@@ -70,3 +70,43 @@ For operator troubleshooting guidance and runbook actions, see `OPERATOR_REQUEST
   "latencyMs": 3.12
 }
 ```
+
+## Pledge reconciliation outcomes
+
+On-chain pledge reconciliation emits a dedicated `pledge_reconcile_outcome`
+record (issue #1454) so operators can distinguish success, rejection, and RPC
+confirmation timeouts without reading free-form messages.
+
+- Emitted by: `POST /api/campaigns/:id/pledges/reconcile` (`source: "route"`)
+  and the Soroban event indexer (`source: "indexer"` / `"rpc_lookup"`).
+- `outcome` values:
+  - `success` — a reconciled pledge was recorded, or an identical resubmission
+    was recognised as already applied (`existing: true`).
+  - `rejected` — reconciliation was refused (unknown campaign, transaction hash
+    conflict, funding cap, contributor cap, invalid state, etc.). `errorCode`
+    carries the machine-readable reason.
+  - `rpc_timeout` — the Soroban RPC `getEvents` confirmation lookup timed out
+    (warn level). The pledge transaction may already be confirmed on-chain;
+    reconciliation is delayed until a later poll succeeds, so this must not be
+    treated as a rejection.
+- `requestId` correlates route-level records with `http_request` log lines.
+- `campaignRef`, `txRef`, and `contributorRef` are redacted references
+  (`first4...last4`); full identifiers are never logged.
+
+Example production log:
+
+```json
+{
+  "level": "info",
+  "event": "pledge_reconcile_outcome",
+  "outcome": "success",
+  "source": "route",
+  "requestId": "9f1c2ab4-…",
+  "campaignRef": "***",
+  "txRef": "abcd...wxyz",
+  "contributorRef": "GABC...WXYZ",
+  "existing": false,
+  "amount": 100,
+  "assetCode": "USDC"
+}
+```
