@@ -45,6 +45,7 @@ import {
   listCampaigns,
   listContributorPledges,
   type ListCampaignsOptions,
+  reconcileCampaignPledgeTotals,
   reconcileOnChainPledge,
   refundContributor,
   restoreCampaign,
@@ -62,7 +63,7 @@ import {
 } from './services/webhookService';
 import { fetchOpenIssues } from './services/openIssues';
 import { ensureSorobanRefundConfig, verifyRefundTransaction } from './services/sorobanRpc';
-import { logPledgeReconcileOutcome } from './services/pledgeReconciliationObservability';
+
 import { AppError, ApiErrorResponse } from './types/errors';
 import {
   campaignIdSchema,
@@ -759,6 +760,12 @@ app.get('/api/campaigns/:id', async (req: Request, res: Response, next: express.
       res.setHeader('Content-Type', 'application/json');
       // The cached payload is shared, but correlation IDs are per request.
       res.send(JSON.stringify({ ...cachedData, requestId }));
+      logApiOutcome({
+        api: 'campaign_detail',
+        outcome: 'success',
+        campaignId: parsedId.value,
+        cache: 'hit',
+      });
       return;
     }
 
@@ -779,7 +786,25 @@ app.get('/api/campaigns/:id', async (req: Request, res: Response, next: express.
         requestId,
       }),
     );
+    logApiOutcome({
+      api: 'campaign_detail',
+      outcome: 'success',
+      campaignId: parsedId.value,
+      cache: 'miss',
+    });
   } catch (error) {
+    // Record the failure outcome with request ID and redacted context. A
+    // transient storage timeout exhausted after bounded retries is logged
+    // distinctly from a rejection so operators can tell them apart.
+    const failure = classifyRouteFailure(error);
+    logApiOutcome({
+      api: 'campaign_detail',
+      outcome: failure.outcome,
+      campaignId: typeof req.params.id === 'string' ? req.params.id : undefined,
+      errorCode: failure.errorCode,
+      reason: failure.reason,
+      failureKind: failure.failureKind,
+    });
     next(error);
   }
 });
@@ -924,6 +949,7 @@ app.post(
   idempotencyMiddleware,
   validateBody(createPledgePayloadSchema),
   async (req: Request, res: Response, next: express.NextFunction) => {
+    let outcomeLogged = false;
     try {
       const parsedId = parseCampaignId(req.params.id);
       if (!parsedId.ok) {
@@ -931,10 +957,54 @@ app.post(
       }
 
       const body = req.body as z.infer<typeof createPledgePayloadSchema>;
-      const campaign = addPledge(parsedId.value, body);
+      let campaign: CampaignRecord;
+      try {
+        campaign = addPledge(parsedId.value, body);
+      } catch (error) {
+        const failure = classifyRouteFailure(error);
+        logApiOutcome({
+          api: 'pledge_create',
+          outcome: failure.outcome,
+          campaignId: parsedId.value,
+          contributor: body.contributor,
+          amount: body.amount,
+          assetCode: body.assetCode,
+          errorCode: failure.errorCode,
+          reason: failure.reason,
+          failureKind: failure.failureKind,
+        });
+        outcomeLogged = true;
+        throw error;
+      }
       await invalidateCampaignCache();
       res.status(201).json({ data: { ...campaign, progress: calculateProgress(campaign) } });
+      logApiOutcome({
+        api: 'pledge_create',
+        outcome: 'success',
+        campaignId: parsedId.value,
+        contributor: body.contributor,
+        amount: body.amount,
+        assetCode: body.assetCode,
+      });
+      outcomeLogged = true;
     } catch (error) {
+      // Validation and boundary rejections never reach addPledge; record them
+      // here so every pledge create request emits exactly one api_outcome.
+      if (!outcomeLogged) {
+        const failure = classifyRouteFailure(error);
+        const body = req.body as Partial<z.infer<typeof createPledgePayloadSchema>> | undefined;
+        logApiOutcome({
+          api: 'pledge_create',
+          outcome: failure.outcome,
+          campaignId: typeof req.params.id === 'string' ? req.params.id : undefined,
+          contributor: typeof body?.contributor === 'string' ? body.contributor : undefined,
+          amount: typeof body?.amount === 'number' ? body.amount : undefined,
+          assetCode: typeof body?.assetCode === 'string' ? body.assetCode : undefined,
+          errorCode: failure.errorCode,
+          reason: failure.reason,
+          failureKind: failure.failureKind,
+        });
+      }
       next(error);
     }
   },

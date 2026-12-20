@@ -153,4 +153,31 @@ describe('campaign detail consistency and recovery', () => {
     expect(detail!.pledgedAmount).toBe(100);
     expect(detail!.progress.percentFunded).toBe(10);
   });
+
+  it('reconciles the stored total and remaining allowance during pledge creation', () => {
+    const campaign = seed();
+    const db = getDb();
+
+    // Inject drift left by an earlier partial failure: the stored total
+    // claims 500 while the pledges table only sums to 100.
+    db.prepare(`UPDATE campaigns SET pledged_amount = ? WHERE id = ?`).run(
+      500,
+      campaign.id,
+    );
+
+    const updated = addPledge(campaign.id, {
+      contributor: `G${'C'.repeat(55)}`,
+      amount: 50,
+    });
+
+    // The pledge commits atomically (500 + 50 inside the transaction), then
+    // the post-commit reconciliation repairs the total to the pledges-table
+    // sum (100 + 50), so the response, stored state, and remaining
+    // allowance all agree.
+    expect(updated.pledgedAmount).toBe(150);
+    const stored = db
+      .prepare(`SELECT pledged_amount FROM campaigns WHERE id = ?`)
+      .get(campaign.id) as { pledged_amount: number };
+    expect(stored.pledged_amount).toBe(150);
+  });
 });
