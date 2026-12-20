@@ -129,6 +129,11 @@ pub struct DeployInfo {
     pub deployed_at: u64,
 }
 
+/// Legacy pledge event emitted alongside [`CampaignPledgedEvent`].
+///
+/// Kept for backward compatibility. Consumers replaying a contribution should
+/// use the canonical `("Goal", "Pledged")` [`CampaignPledgedEvent`] and ignore
+/// this mirror so each committed pledge is applied exactly once.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CampaignPledged {
@@ -341,6 +346,21 @@ pub struct CampaignCreatedEvent {
 /// summing `amount` across accepted tokens in ledger order (against
 /// `CampaignCreatedEvent.max_per_contributor`) reconstructs the contributor's
 /// cross-token cumulative total exactly once. Rejected calls emit nothing.
+///
+/// Committed-state invariants after each successful pledge (SGV-2026-109):
+/// - `total_pledged` equals the campaign's stored `pledged_amount` and the sum
+///   of the per-token balances across all accepted tokens.
+/// - `token_balance` equals the stored campaign balance for `token`.
+/// - `contributor_total` equals the stored contribution record for
+///   `(campaign_id, contributor, token)`.
+/// - `amount` is the delta applied to both `contributor_total` and
+///   `total_pledged`.
+///
+/// Replay `("Goal", "Pledged")` in emission order (ledger and event position),
+/// not by `pledged_at`, because multiple commitments can share a ledger
+/// timestamp (even for the same contributor). Ignore the legacy
+/// `("Goal", "Pledge")` mirror while replaying so each committed change is
+/// applied exactly once.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CampaignPledgedEvent {

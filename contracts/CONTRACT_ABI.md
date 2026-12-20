@@ -438,6 +438,37 @@ publishing an initialization event. Valid deployments require a positive
 minimum in stroops; invalid deployment attempts leave the default minimum
 (100 stroops) observable.
 
+**Contribution event data, ordering & exactly-once replay (SGV-2026-109):**
+Every committed `contribute` call publishes exactly two events for the
+invocation, only after all validations, the token transfer, and all storage
+writes succeed, in fixed order:
+1. `("Goal", "Pledge")` (`CampaignPledged`) — legacy mirror carrying
+   `campaign_id`, `contributor`, `token`, `amount`.
+2. `("Goal", "Pledged")` (`CampaignPledgedEvent`) — canonical structured event
+   carrying the committed state: `amount`, `total_pledged`,
+   `contributor_count`, `token_balance`, `contributor_total`, and `pledged_at`.
+
+The structured payload agrees with committed storage:
+- `total_pledged` equals `get_campaign(campaign_id).pledged_amount` and the sum
+  of the per-token balances across all accepted tokens.
+- `token_balance` equals `get_campaign_token_balance(campaign_id, token)`.
+- `contributor_total` equals
+  `get_contribution(campaign_id, contributor, token)`.
+- `amount` is the delta applied to both `contributor_total` and
+  `total_pledged`.
+
+Consumers replaying the log should apply the canonical `("Goal", "Pledged")`
+event and ignore the legacy `("Goal", "Pledge")` mirror, so each committed
+change is applied exactly once. Order by ledger and event position rather than
+`pledged_at`: multiple committed pledges — including repeat pledges by the same
+contributor — can share a ledger timestamp. Rejected calls (including a
+contribution that would exceed the remaining target) panic before any write or
+transfer and emit zero contract events. Covered by
+`test_contribution_events_reconstruct_committed_contributor_and_campaign_totals`
+and
+`test_rejected_contribution_after_commit_emits_no_event_and_preserves_totals`
+in `src/test.rs`.
+
 **Per-contributor cap boundary & cumulative enforcement (SGV-2026-120):**
 When `max_per_contributor > 0`, the sum of existing contributions across all
 accepted tokens plus the new contribution amount cannot exceed the cap:
@@ -477,7 +508,7 @@ writes and emit zero events. Covered by
 
 **Emits:** `CampaignPledged` (legacy event) and `CampaignPledgedEvent` (structured event for indexers)
 
-**Indexer note:** The `CampaignPledgedEvent` event is emitted exactly once per successful `contribute` call, after all validations, token transfer, and storage writes complete. Failed calls (validation panic, auth failure, paused contract) emit no event. Indexers can key on topic pair `("Goal", "Pledged")` and use `campaign_id` + `contributor` + `pledged_at` for deduplication and reconstructing pledge state without auxiliary contract reads.
+**Indexer note:** The `CampaignPledgedEvent` event is emitted exactly once per successful `contribute` call, after all validations, token transfer, and storage writes complete. Failed calls (validation panic, auth failure, paused contract) emit no event. Indexers should key on topic pair `("Goal", "Pledged")`, deduplicate by transaction hash + event index (or ledger + event index), and replay in emission order. Do not use `campaign_id` + `contributor` + `pledged_at` as a unique key: multiple committed pledges, even from the same contributor, can share one ledger timestamp. Ignore the legacy `("Goal", "Pledge")` mirror when replaying so each committed pledge is applied once.
 
 **Gas estimate:** 30,000 + token transfer cost (~10,000) + storage writes ≈ 50,000 units + 20% headroom = **60,000**
 
@@ -1012,6 +1043,10 @@ All events use the topic prefix `(symbol_short!("Goal"), ...)`.
 
 **Emitted by:** `contribute`
 
+**Ordering & replay:** Legacy mirror emitted immediately before the canonical
+`("Goal", "Pledged")` event for the same committed pledge. Consumers replaying
+the log should ignore this mirror so each committed change is applied once.
+
 ---
 
 ### `CampaignPledgedEvent`
@@ -1043,7 +1078,9 @@ Structured event emitted for off-chain indexers and audit pipelines upon success
 - Topic symbols `"Goal"` and `"Pledged"` are frozen for this contract version.
 - Emitted exactly once per committed `contribute` call, immediately after `("Goal", "Pledge")` and only after all validations (including the per-contributor cap check), auth checks, token transfer, and storage writes succeed. Reverted or rejected transactions emit no event.
 - All amounts are represented as `i128` stroops.
+- Committed-state agreement: `total_pledged` equals the campaign's stored `pledged_amount` and the sum of all per-token balances; `token_balance` equals the stored campaign balance for `token`; `contributor_total` equals the stored contribution record for `(campaign_id, contributor, token)`; `amount` is the delta applied to both `contributor_total` and `total_pledged`.
 - `contributor_total` is the contributor's cumulative total for `token`. For capped campaigns (`max_per_contributor > 0` in `CampaignCreatedEvent`), summing `amount` across accepted tokens in ledger order reconstructs the contributor's cross-token cumulative total (`<= max_per_contributor`) exactly once without additional contract storage reads.
+- Replay in ledger/emission order and deduplicate by transaction hash + event index (or ledger + event index). Do not key on `campaign_id` + `contributor` + `pledged_at`, because multiple committed pledges can share one ledger timestamp. Use this canonical event (not the legacy `"Pledge"` mirror) so each committed pledge is applied exactly once.
 
 ---
 
