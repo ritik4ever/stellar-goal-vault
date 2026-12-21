@@ -512,6 +512,7 @@ const FAILED_TARGET: i128 = 2_000;
 struct FlakyFixture {
     env: Env,
     client: StellarGoalVaultContractClient<'static>,
+    admin: Address,
     creator: Address,
     alice: Address,
     bob: Address,
@@ -558,6 +559,7 @@ fn flaky_fixture() -> FlakyFixture {
     FlakyFixture {
         env,
         client,
+        admin,
         creator,
         alice,
         bob,
@@ -707,6 +709,221 @@ fn partially_refunded_campaign_lets_only_each_contributor_release_their_own_pled
             .get_contribution(&f.campaign_id, &f.alice, &f.token),
         0
     );
+}
+
+// ── SGV-2026-108: contribution authority at the remaining-target boundary ────
+// Scope:
+// - Verify contributor authority for a contribution equal to the remaining
+//   target and for a pledge whose token transfer fails after validation.
+// - Verify unauthorized calls cannot change campaigns or release funds.
+
+fn vault_event_count(env: &Env, vault: &Address) -> usize {
+    env.events()
+        .all()
+        .filter_by_contract(vault)
+        .events()
+        .len()
+}
+
+#[test]
+fn contribute_equal_to_remaining_target_requires_contributor_authority_only() {
+    let f = fixture();
+    f.client
+        .contribute(&f.campaign_id, &f.alice, &f.token, &PLEDGE);
+    let remaining = TARGET - PLEDGE;
+
+    // Unsigned pledge for the exact remainder must fail and change nothing.
+    enforce_no_signatures(&f);
+    assert!(
+        f.client
+            .try_contribute(&f.campaign_id, &f.bob, &f.token, &remaining)
+            .is_err(),
+        "unsigned remaining-target pledge must fail"
+    );
+
+    // Neither the creator nor the admin may sign on behalf of Bob.
+    for signer in [&f.creator, &f.admin] {
+        f.env.mock_auths(&[MockAuth {
+            address: signer,
+            invoke: &MockAuthInvoke {
+                contract: &f.client.address,
+                fn_name: "contribute",
+                args: (f.campaign_id, f.bob.clone(), f.token.clone(), remaining)
+                    .into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(
+            f.client
+                .try_contribute(&f.campaign_id, &f.bob, &f.token, &remaining)
+                .is_err(),
+            "only the contributor may sign a remaining-target pledge"
+        );
+    }
+
+    let unchanged = f.client.get_campaign(&f.campaign_id);
+    assert_eq!(unchanged.pledged_amount, PLEDGE);
+    assert_eq!(unchanged.contributor_count, 1);
+    assert_eq!(
+        f.client
+            .get_contribution(&f.campaign_id, &f.bob, &f.token),
+        0
+    );
+    assert_eq!(balance(&f, &f.alice), 10_000 - PLEDGE);
+    assert_eq!(balance(&f, &f.bob), 10_000);
+    assert_eq!(balance(&f, &f.client.address), PLEDGE);
+    assert_eq!(
+        vault_event_count(&f.env, &f.client.address),
+        0,
+        "rejected remaining-target pledges must emit no events"
+    );
+
+    // Bob's own signature completes the campaign to the exact target.
+    f.env.mock_all_auths();
+    f.client
+        .contribute(&f.campaign_id, &f.bob, &f.token, &remaining);
+    assert_sole_signer(&f, &f.bob, "contribute");
+    let funded = f.client.get_campaign(&f.campaign_id);
+    assert_eq!(funded.pledged_amount, TARGET);
+    assert_eq!(funded.contributor_count, 2);
+    assert_eq!(balance(&f, &f.bob), 10_000 - remaining);
+    assert_eq!(balance(&f, &f.client.address), TARGET);
+
+    // A funded campaign still cannot be released without authority.
+    past_deadline(&f.env);
+    enforce_no_signatures(&f);
+    assert!(
+        f.client.try_claim(&f.campaign_id, &f.creator).is_err(),
+        "unsigned claim must not release funds"
+    );
+    f.env.mock_auths(&[MockAuth {
+        address: &f.admin,
+        invoke: &MockAuthInvoke {
+            contract: &f.client.address,
+            fn_name: "claim",
+            args: (f.campaign_id, f.creator.clone()).into_val(&f.env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(
+        f.client.try_claim(&f.campaign_id, &f.creator).is_err(),
+        "admin cannot release campaign funds"
+    );
+    assert!(!f.client.get_campaign(&f.campaign_id).claimed);
+    assert_eq!(balance(&f, &f.client.address), TARGET);
+    assert_eq!(balance(&f, &f.creator), 0);
+
+    // The creator's signature pays the exact target once.
+    f.env.mock_all_auths();
+    f.client.claim(&f.campaign_id, &f.creator);
+    assert_sole_signer(&f, &f.creator, "claim");
+    assert_eq!(balance(&f, &f.client.address), 0);
+    assert_eq!(balance(&f, &f.creator), TARGET);
+}
+
+/// A contribution whose token transfer fails after every validation passed
+/// must leave the campaign, vault and both tokens exactly as they were, and
+/// only the contributor may retry it to complete the remaining target.
+fn assert_failed_contribution_changed_nothing(f: &FlakyFixture) {
+    let campaign = f.client.get_campaign(&f.campaign_id);
+    assert_eq!(campaign.pledged_amount, PLEDGE);
+    assert_eq!(campaign.contributor_count, 1);
+    assert_eq!(
+        f.client
+            .get_contribution(&f.campaign_id, &f.alice, &f.token),
+        PLEDGE
+    );
+    assert_eq!(
+        f.client
+            .get_contribution(&f.campaign_id, &f.alice, &f.flaky),
+        0
+    );
+    assert_eq!(
+        f.client
+            .get_contribution(&f.campaign_id, &f.bob, &f.flaky),
+        0
+    );
+    assert_eq!(sac_balance(f, &f.client.address), PLEDGE);
+    assert_eq!(flaky_balance(f, &f.client.address), 0);
+    assert_eq!(sac_balance(f, &f.alice), 10_000 - PLEDGE);
+    assert_eq!(flaky_balance(f, &f.alice), 10_000);
+    assert_eq!(flaky_balance(f, &f.bob), 0);
+    assert_eq!(
+        vault_event_count(&f.env, &f.client.address),
+        0,
+        "failed contribution must emit no events"
+    );
+}
+
+#[test]
+fn contribute_transfer_failure_changes_nothing_and_only_contributor_can_retry() {
+    let f = flaky_fixture();
+    f.client
+        .contribute(&f.campaign_id, &f.alice, &f.token, &PLEDGE);
+    let remaining = FAILED_TARGET - PLEDGE;
+
+    // Unauthorized signers fail before any transfer is attempted.
+    for signer in [&f.creator, &f.admin] {
+        f.env.mock_auths(&[MockAuth {
+            address: signer,
+            invoke: &MockAuthInvoke {
+                contract: &f.client.address,
+                fn_name: "contribute",
+                args: (f.campaign_id, f.alice.clone(), f.flaky.clone(), remaining)
+                    .into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(
+            f.client
+                .try_contribute(&f.campaign_id, &f.alice, &f.flaky, &remaining)
+                .is_err(),
+            "creator or admin cannot sign Alice's remaining-target pledge"
+        );
+    }
+    assert_failed_contribution_changed_nothing(&f);
+
+    // Bob's signature is valid, but he has no balance in the second token, so
+    // the transfer fails after argument validation and the call reverts.
+    f.env.mock_all_auths();
+    assert!(
+        f.client
+            .try_contribute(&f.campaign_id, &f.bob, &f.flaky, &remaining)
+            .is_err(),
+        "insufficient token balance must fail the pledge"
+    );
+    assert_failed_contribution_changed_nothing(&f);
+
+    // Alice has the balance, but a frozen token fails the transfer too.
+    FlakyTokenClient::new(&f.env, &f.flaky).freeze();
+    assert!(
+        f.client
+            .try_contribute(&f.campaign_id, &f.alice, &f.flaky, &remaining)
+            .is_err(),
+        "frozen token transfer must fail the pledge"
+    );
+    assert_failed_contribution_changed_nothing(&f);
+
+    // Once the token recovers, the contributor's own signature completes the
+    // remaining target exactly once and emits the pledge events.
+    FlakyTokenClient::new(&f.env, &f.flaky).unfreeze();
+    f.client
+        .contribute(&f.campaign_id, &f.alice, &f.flaky, &remaining);
+    assert_sole_signer_on(&f.env, &f.client.address, &f.alice, "contribute");
+    let pledge_events = vault_event_count(&f.env, &f.client.address);
+
+    let funded = f.client.get_campaign(&f.campaign_id);
+    assert_eq!(funded.pledged_amount, FAILED_TARGET);
+    assert_eq!(funded.contributor_count, 1);
+    assert_eq!(
+        f.client
+            .get_contribution(&f.campaign_id, &f.alice, &f.flaky),
+        remaining
+    );
+    assert_eq!(flaky_balance(&f, &f.client.address), remaining);
+    assert_eq!(flaky_balance(&f, &f.alice), 10_000 - remaining);
+    assert_eq!(sac_balance(&f, &f.client.address), PLEDGE);
+    assert_eq!(pledge_events, 2);
 }
 
 // --- update_metadata (SGV-2026-142) ------------------------------------------
