@@ -456,6 +456,25 @@ Pledges made to a capped campaign strictly require the contributor's explicit au
 - Multiple contributions summing exactly to the cap require valid contributor authorization for each pledge.
 - Over-cap attempts following prior failures or boundary pledges are atomically rejected, preserving contributor balances, vault escrow, and campaign valuation without releasing funds.
 
+**Remaining-target authority & transfer-failure atomicity (SGV-2026-108):**
+A contribution whose amount equals the campaign's remaining target
+(`target_amount - pledged_amount`) is accepted exactly up to the target, and it
+follows the same authority rule as any other pledge: only the `contributor`
+named in the call may sign it. Neither the campaign creator nor the admin can
+sign, replace, or bypass the contributor's signature, and unsigned calls fail
+before any token movement or storage write. The token transfer runs after all
+argument validation (pause, minimum, campaign state, deadline, funding cap,
+accepted token, per-contributor cap) and before any storage write or event. If
+that transfer fails — for example an insufficient balance or a frozen token —
+the transaction reverts atomically: `pledged_amount`, `contributor_count`,
+per-contributor totals, per-token balances, and both token balances stay
+unchanged, and no `("Goal", "Pledge")` or `("Goal", "Pledged")` event is emitted.
+Only the contributor can retry, and a retry that succeeds completes the target
+exactly once. Covered by
+`contribute_equal_to_remaining_target_requires_contributor_authority_only` and
+`contribute_transfer_failure_changes_nothing_and_only_contributor_can_retry` in
+`src/test_pledge_auth.rs`.
+
 **Per-contributor cap event data, ordering & exactly-once semantics:**
 Every committed `contribute` call publishes two contract events in fixed order,
 only after cap validation, token transfer, and all storage writes succeed:
