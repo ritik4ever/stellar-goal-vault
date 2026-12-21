@@ -490,9 +490,9 @@ describe('Migration runner database regression tests (#881)', () => {
         expect(() => migrate(db)).not.toThrow();
         expect(() => migrate(db)).not.toThrow();
 
-        const rows = db
-          .prepare('SELECT id FROM campaigns WHERE id = ?')
-          .all('c-restart') as Array<{ id: string }>;
+        const rows = db.prepare('SELECT id FROM campaigns WHERE id = ?').all('c-restart') as Array<{
+          id: string;
+        }>;
         expect(rows).toHaveLength(1);
 
         const campaign = db

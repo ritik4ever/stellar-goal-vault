@@ -194,7 +194,11 @@ describe('Versioned SQL migrations', () => {
       // Simulate an interruption: the migration's DDL was applied but the
       // version record was never written. A rerun must neither fail on the
       // existing table nor lose the committed row, and must complete cleanly.
-      writeMigration(tmpDir, '001_create.sql', 'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);');
+      writeMigration(
+        tmpDir,
+        '001_create.sql',
+        'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);',
+      );
       writeMigration(tmpDir, '001_create.down.sql', 'DROP TABLE items;');
       applyPendingMigrations(db, loadMigrations(tmpDir));
       db.prepare(`INSERT INTO items (id, label) VALUES (1, 'kept')`).run();

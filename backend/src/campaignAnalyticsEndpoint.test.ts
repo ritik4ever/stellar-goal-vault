@@ -128,9 +128,7 @@ describe('GET /api/campaigns/:id/analytics', () => {
     addPledge(campaign.id, { contributor: CONTRIBUTOR_P, amount: 75 });
     addPledge(campaign.id, { contributor: CONTRIBUTOR_A, amount: 100 });
 
-    const first = await request(app).get(
-      `/api/campaigns/${campaign.id}/analytics?page=1&limit=`,
-    );
+    const first = await request(app).get(`/api/campaigns/${campaign.id}/analytics?page=1&limit=`);
     expect(first.status).toBe(200);
     expect(first.body.data.contributors).toHaveLength(1);
     expect(first.body.meta.pagination).toEqual({
@@ -142,9 +140,7 @@ describe('GET /api/campaigns/:id/analytics', () => {
       hasPreviousPage: false,
     });
 
-    const second = await request(app).get(
-      `/api/campaigns/${campaign.id}/analytics?page=2&limit=`,
-    );
+    const second = await request(app).get(`/api/campaigns/${campaign.id}/analytics?page=2&limit=`);
     expect(second.status).toBe(200);
     expect(second.body.data.contributors).toHaveLength(1);
     expect(second.body.meta.pagination).toEqual({
@@ -168,9 +164,7 @@ describe('GET /api/campaigns/:id/analytics', () => {
     const campaign = seedCampaign();
     addPledge(campaign.id, { contributor: CONTRIBUTOR_A, amount: 50 });
 
-    const response = await request(app).get(
-      `/api/campaigns/${campaign.id}/analytics?limit=100000`,
-    );
+    const response = await request(app).get(`/api/campaigns/${campaign.id}/analytics?limit=100000`);
 
     expect(response.status).toBe(200);
     expect(response.body.meta.pagination.limit).toBe(100);
@@ -180,9 +174,7 @@ describe('GET /api/campaigns/:id/analytics', () => {
     const campaign = seedCampaign();
 
     for (const query of ['page=0', 'page=-1', 'page=abc', 'limit=0', 'limit=-5', 'limit=abc']) {
-      const response = await request(app).get(
-        `/api/campaigns/${campaign.id}/analytics?${query}`,
-      );
+      const response = await request(app).get(`/api/campaigns/${campaign.id}/analytics?${query}`);
       expect(response.status, query).toBe(400);
       expect(response.body.error.code).toBe('VALIDATION_ERROR');
     }
@@ -203,9 +195,7 @@ describe('GET /api/campaigns/:id/analytics', () => {
   it('rejects unsupported query parameters instead of silently ignoring them', async () => {
     const campaign = seedCampaign();
 
-    const response = await request(app).get(
-      `/api/campaigns/${campaign.id}/analytics?sort=desc`,
-    );
+    const response = await request(app).get(`/api/campaigns/${campaign.id}/analytics?sort=desc`);
 
     expect(response.status).toBe(400);
     expect(response.body.error.code).toBe('VALIDATION_ERROR');

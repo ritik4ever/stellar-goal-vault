@@ -462,6 +462,59 @@ describe('GET /api/health/deep', () => {
     });
   });
 
+  describe('bounded DB probe retries (SGV-2026-097)', () => {
+    const healthyIndexer = {
+      lastSuccessfulPollTime: Date.now(),
+      lastKnownLedger: 10,
+      isHealthy: true,
+      consecutiveFailures: 0,
+      lagMs: 1000,
+      freshness: 'fresh' as const,
+      staleLagMs: 300000,
+      freshLagMs: 30000,
+    };
+
+    it('recovers from a transient DB failure without writing to the database', async () => {
+      const dbModule = await import('./services/db');
+      const totalChanges = () =>
+        (dbModule.getDb().prepare('SELECT total_changes() AS n').get() as { n: number }).n;
+      const before = totalChanges();
+
+      const probe = vi
+        .spyOn(dbModule, 'checkDbHealth')
+        .mockReturnValueOnce({ status: 'down', reachable: false, error: 'SQLITE_BUSY' })
+        .mockReturnValueOnce({ status: 'down', reachable: false, error: 'SQLITE_BUSY' })
+        .mockReturnValue({ status: 'up', reachable: true });
+      vi.spyOn(await import('./services/eventIndexer'), 'getIndexerStatus').mockReturnValue(
+        healthyIndexer,
+      );
+
+      const res = await request(app).get('/api/health/deep');
+
+      expect(probe).toHaveBeenCalledTimes(3);
+      expect(res.body.components.db.status).toBe('up');
+      // Retries re-run only the read-only probe: no pledge, claim or refund row is written.
+      expect(totalChanges()).toBe(before);
+    });
+
+    it('stops after three attempts and reports the last DB error', async () => {
+      const probe = vi.spyOn(await import('./services/db'), 'checkDbHealth').mockReturnValue({
+        status: 'down',
+        reachable: false,
+        error: 'database is locked',
+      });
+      vi.spyOn(await import('./services/eventIndexer'), 'getIndexerStatus').mockReturnValue(
+        healthyIndexer,
+      );
+
+      const res = await request(app).get('/api/health/deep');
+
+      expect(probe).toHaveBeenCalledTimes(3);
+      expect(res.status).toBe(503);
+      expect(res.body.components.db).toEqual({ status: 'down', details: 'database is locked' });
+    });
+  });
+
   describe('memory signal', () => {
     it('includes memory in deep response', async () => {
       const res = await request(app).get('/api/health/deep');
@@ -478,7 +531,9 @@ describe('GET /api/health/deep', () => {
     it('returns standard 500 error envelope and does not leak internal details when deep health check throws', async () => {
       // Force the db check to throw rather than return a struct
       vi.spyOn(await import('./services/db'), 'checkDbHealth').mockImplementation(() => {
-        throw new Error('unexpected internal failure with secret SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+        throw new Error(
+          'unexpected internal failure with secret SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        );
       });
 
       const res = await request(app).get('/api/health/deep');

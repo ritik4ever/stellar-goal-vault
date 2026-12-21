@@ -247,7 +247,8 @@ describe('seed rerun safety', () => {
 
     seedDeterministicState(3);
     const marker = db.prepare(`SELECT count FROM seed_markers LIMIT 1`).get() as
-      { count: number } | undefined;
+      | { count: number }
+      | undefined;
     expect(marker).toBeDefined();
     expect(marker?.count).toBe(3);
   });

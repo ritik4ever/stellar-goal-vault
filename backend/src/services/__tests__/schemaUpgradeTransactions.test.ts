@@ -29,9 +29,13 @@ function newCampaign(overrides: { targetAmount?: number; maxPerContributor?: num
 function state(campaignId: string) {
   const db = getDb();
   const pledges = db
-    .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM pledges WHERE campaign_id = ?`)
+    .prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM pledges WHERE campaign_id = ?`,
+    )
     .get(campaignId) as { n: number; sum: number };
-  const total = db.prepare(`SELECT pledged_amount AS v FROM campaigns WHERE id = ?`).get(campaignId) as {
+  const total = db
+    .prepare(`SELECT pledged_amount AS v FROM campaigns WHERE id = ?`)
+    .get(campaignId) as {
     v: number;
   };
   const events = db
@@ -261,7 +265,9 @@ describe('pledge write boundary after upgrading an existing database', () => {
       pledgedEvents: 0,
     });
     const old = getDb()
-      .prepare(`SELECT transaction_hash AS tx, refunded_at AS refunded FROM pledges WHERE campaign_id = 'legacy-1'`)
+      .prepare(
+        `SELECT transaction_hash AS tx, refunded_at AS refunded FROM pledges WHERE campaign_id = 'legacy-1'`,
+      )
       .get() as { tx: string | null; refunded: number | null };
     expect(old).toEqual({ tx: null, refunded: null });
   });

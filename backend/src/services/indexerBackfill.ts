@@ -105,7 +105,9 @@ export async function runIndexerBackfill(
         continue;
       }
 
-      const campaignId = String(ev.value?.campaign_id ?? (Array.isArray(ev.topic) ? ev.topic[1] : '') ?? 'unknown');
+      const campaignId = String(
+        ev.value?.campaign_id ?? (Array.isArray(ev.topic) ? ev.topic[1] : '') ?? 'unknown',
+      );
       const eventType = (ev.value?.event_type ?? 'pledged') as CampaignEventType;
       const actor = ev.value?.contributor ? String(ev.value.contributor) : undefined;
       const amount = ev.value?.amount != null ? Number(ev.value.amount) : undefined;

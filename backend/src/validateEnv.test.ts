@@ -185,7 +185,9 @@ describe('Environment & Request Input Configuration Validation', () => {
       expect(() => validateEnv(missingPassphrase)).toThrow(
         /Missing or conflicting network environment variable: SOROBAN_RPC_URL points to mainnet/,
       );
-      expect(() => validateEnv(missingPassphrase)).toThrow(/Recovery: set SOROBAN_NETWORK_PASSPHRASE/);
+      expect(() => validateEnv(missingPassphrase)).toThrow(
+        /Recovery: set SOROBAN_NETWORK_PASSPHRASE/,
+      );
     });
 
     it('rejects mainnet SOROBAN_NETWORK_PASSPHRASE when SOROBAN_RPC_URL is missing with recovery path', () => {

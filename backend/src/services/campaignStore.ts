@@ -578,7 +578,12 @@ export function calculateProgress(
   };
 }
 
-export type CampaignSortField = 'createdAt' | 'deadline' | 'pledgedAmount' | 'targetAmount' | 'percentFunded';
+export type CampaignSortField =
+  | 'createdAt'
+  | 'deadline'
+  | 'pledgedAmount'
+  | 'targetAmount'
+  | 'percentFunded';
 export type SortOrder = 'asc' | 'desc';
 
 export interface ListCampaignsOptions {
@@ -1281,7 +1286,10 @@ export function addPledge(campaignId: string, input: PledgeInput): CampaignRecor
 
       // Re-check contributor limit within transaction to prevent race conditions
       const existingPledged = getContributorPledgedTotal(campaignId, input.contributor);
-      if (currentCampaign.maxPerContributor !== undefined && currentCampaign.maxPerContributor > 0) {
+      if (
+        currentCampaign.maxPerContributor !== undefined &&
+        currentCampaign.maxPerContributor > 0
+      ) {
         if (existingPledged + roundedAmount > currentCampaign.maxPerContributor) {
           throw toServiceError(
             'Pledge exceeds maximum allowed per contributor.',
@@ -1342,8 +1350,13 @@ export function addPledge(campaignId: string, input: PledgeInput): CampaignRecor
       tx.recordWrite('campaign_events_insert');
 
       // Check if contributor has reached their limit and record event
-      if (currentCampaign.maxPerContributor !== undefined && currentCampaign.maxPerContributor > 0) {
-        const newContributorTotal = round(getContributorPledgedTotal(campaignId, input.contributor));
+      if (
+        currentCampaign.maxPerContributor !== undefined &&
+        currentCampaign.maxPerContributor > 0
+      ) {
+        const newContributorTotal = round(
+          getContributorPledgedTotal(campaignId, input.contributor),
+        );
         if (newContributorTotal >= currentCampaign.maxPerContributor) {
           recordEvent(
             campaignId,
