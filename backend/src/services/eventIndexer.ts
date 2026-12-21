@@ -98,8 +98,6 @@ export interface SorobanEvent {
   [key: string]: unknown;
 }
 
-
-
 async function fetchSorobanEvents(
   startLedger: number,
 ): Promise<{ events: SorobanEvent[]; latestLedger: number }> {

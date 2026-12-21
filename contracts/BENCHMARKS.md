@@ -45,7 +45,7 @@ Use `stellar_goal_vault_opt.wasm` for deployment to minimise on-chain storage fe
 
 1.  Build the WASM binary:
     ```
-    cargo build --target wasm32v1-none --release
+    stellar contract build
     ```
 2.  Run unit tests with cost reporting:
     ```
@@ -99,7 +99,7 @@ Soroban SDK version: 21.7.7
 
 ```bash
 # 1. Build release WASM
-cd contracts && cargo build --target wasm32v1-none --release
+cd contracts && stellar contract build
 
 # 2. Deploy (pick one network)
 stellar contract deploy \
