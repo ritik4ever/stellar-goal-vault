@@ -18,11 +18,47 @@ CLI: `cd backend && npm run seed` (optional `--count N`)
 
 ### Fixed fixtures (IDs 1–3)
 
-| ID  | Scenario    | How to recognize it                                         |
-| --- | ----------- | ----------------------------------------------------------- |
-| `1` | **Open**    | `claimed_at` is null; `pledged_amount` &lt; `target_amount` |
-| `2` | **Funded**  | `claimed_at` is null; `pledged_amount` ≥ `target_amount`    |
-| `3` | **Claimed** | `claimed_at` is set                                         |
+All timestamps are relative to `FIXED_NOW = 1_750_000_000` (the internal seed
+clock, not the wall clock).
+
+| ID | Scenario     | `asset_code` | `target_amount` | `pledged_amount` | `deadline`                  | `claimed_at`               |
+| -- | ------------ | ------------ | --------------- | ---------------- | --------------------------- | -------------------------- |
+| 1  | **Open**     | USDC         | 500             | 100              | `FIXED_NOW + 86 400`        | null                       |
+| 2  | **Funded**   | XLM          | 250             | 250              | `FIXED_NOW + 43 200`        | null                       |
+| 3  | **Claimed**  | USDC         | 300             | 300              | `FIXED_NOW − 600`           | `FIXED_NOW − 100`          |
+
+Each campaign has one matching pledge. `pledged_amount` on the campaign always
+equals the sum of non-refunded pledge amounts — the seed transaction writes both
+in the same atomic write.
+
+### Extra fixtures (IDs 4+ when `--count > 3`)
+
+When `--count N` is greater than 3, the seed generates `N − 3` additional
+campaigns. They repeat the same open → funded → claimed cycle and alternate
+between USDC and XLM.
+
+For extra campaign at zero-based index `i` (so ID = `i + 4`):
+
+| Field            | Formula                                                  |
+| ---------------- | -------------------------------------------------------- |
+| `scenario`       | `['open', 'funded', 'claimed'][i % 3]`                   |
+| `asset_code`     | `['USDC', 'XLM'][i % 2]`                                 |
+| `target_amount`  | `200 + i × 50`                                           |
+| `pledged_amount` | `floor(target × 0.4)` if open; `target` if funded/claimed |
+| `deadline`       | open: `FIXED_NOW + 86 400 + i × 1 000`                  |
+|                  | funded: `FIXED_NOW + 43 200 + i × 1 000`                |
+|                  | claimed: `FIXED_NOW − 600 − i × 1 000`                  |
+| `claimed_at`     | null for open/funded; `FIXED_NOW − 100 − i × 1 000` for claimed |
+
+Concrete values for the first full extra cycle (`--count 6`, IDs 4–6):
+
+| ID | Scenario    | Asset | `target` | `pledged` | `deadline`               | `claimed_at`             |
+| -- | ----------- | ----- | -------- | --------- | ------------------------ | ------------------------ |
+| 4  | **Open**    | USDC  | 200      | 80        | `FIXED_NOW + 86 400`     | null                     |
+| 5  | **Funded**  | XLM   | 250      | 250       | `FIXED_NOW + 44 200`     | null                     |
+| 6  | **Claimed** | USDC  | 300      | 300       | `FIXED_NOW − 2 600`      | `FIXED_NOW − 2 100`      |
+
+The same pattern continues for IDs 7, 8, 9 … with `i = 3, 4, 5 …`.
 
 Running the command **twice on the same database** is guarded: the seed detects
 the existing deterministic fixtures and stops with an `already seeded` message

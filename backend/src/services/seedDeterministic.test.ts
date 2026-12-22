@@ -624,4 +624,90 @@ describe('seed configuration validation', () => {
       expect(c.deadline).toBeGreaterThan(0);
     }
   });
+
+  it('pins exact numeric field values for extra campaigns 4–6 (the first full extra cycle)', () => {
+    // FIXED_NOW = 1_750_000_000 (defined in seedDeterministic.ts)
+    // Extra campaigns start at index i=0 (id=4).
+    // Status cycle: open (i=0), funded (i=1), claimed (i=2).
+    // Asset cycle:  USDC (i=0), XLM (i=1), USDC (i=2).
+    // targetAmount  = 200 + i * 50
+    // open:   pledgedAmount = floor(targetAmount * 0.4), deadline = FIXED_NOW + 86_400 + i*1_000
+    // funded: pledgedAmount = targetAmount,              deadline = FIXED_NOW + 43_200 + i*1_000
+    // claimed:pledgedAmount = targetAmount,              deadline = FIXED_NOW - 600    - i*1_000,
+    //                                                    claimedAt = FIXED_NOW - 100   - i*1_000
+    const FIXED_NOW = 1_750_000_000;
+    const result = seedDeterministicState(6);
+    expect(result.campaignIds).toEqual(['1', '2', '3', '4', '5', '6']);
+
+    type ExtraRow = {
+      id: string;
+      asset_code_json: string;
+      target_amount: number;
+      pledged_amount: number;
+      deadline: number;
+      claimed_at: number | null;
+    };
+
+    const extras = getDb()
+      .prepare(
+        `SELECT id, accepted_tokens_json AS asset_code_json,
+                target_amount, pledged_amount, deadline, claimed_at
+         FROM campaigns WHERE CAST(id AS INTEGER) >= 4
+         ORDER BY CAST(id AS INTEGER) ASC`,
+      )
+      .all() as ExtraRow[];
+
+    expect(extras).toHaveLength(3);
+
+    // id=4: open, USDC, i=0
+    expect(extras[0]).toMatchObject({
+      id: '4',
+      target_amount: 200,
+      pledged_amount: 80,         // floor(200 * 0.4)
+      deadline: FIXED_NOW + 86_400, // + 0*1_000
+      claimed_at: null,
+    });
+    expect(JSON.parse(extras[0].asset_code_json)).toEqual(['USDC']);
+
+    // id=5: funded, XLM, i=1
+    expect(extras[1]).toMatchObject({
+      id: '5',
+      target_amount: 250,
+      pledged_amount: 250,          // fully funded
+      deadline: FIXED_NOW + 43_200 + 1_000,
+      claimed_at: null,
+    });
+    expect(JSON.parse(extras[1].asset_code_json)).toEqual(['XLM']);
+
+    // id=6: claimed, USDC, i=2
+    expect(extras[2]).toMatchObject({
+      id: '6',
+      target_amount: 300,
+      pledged_amount: 300,          // fully funded before claim
+      deadline: FIXED_NOW - 600 - 2_000,
+      claimed_at: FIXED_NOW - 100 - 2_000,
+    });
+    expect(JSON.parse(extras[2].asset_code_json)).toEqual(['USDC']);
+  });
+
+  it('pins exact pledge amounts for the first extra cycle (ids 4–6)', () => {
+    seedDeterministicState(6);
+    const db = getDb();
+
+    type PledgeRow = { campaign_id: string; amount: number; asset_code: string };
+    const pledges = db
+      .prepare(
+        `SELECT campaign_id, amount, asset_code
+         FROM pledges WHERE CAST(campaign_id AS INTEGER) >= 4
+         ORDER BY CAST(campaign_id AS INTEGER) ASC`,
+      )
+      .all() as PledgeRow[];
+
+    expect(pledges).toHaveLength(3);
+    // Each extra campaign has exactly one pledge whose amount equals the
+    // campaign's pledged_amount (and asset_code matches accepted_tokens_json).
+    expect(pledges[0]).toMatchObject({ campaign_id: '4', amount: 80,  asset_code: 'USDC' });
+    expect(pledges[1]).toMatchObject({ campaign_id: '5', amount: 250, asset_code: 'XLM'  });
+    expect(pledges[2]).toMatchObject({ campaign_id: '6', amount: 300, asset_code: 'USDC' });
+  });
 });
