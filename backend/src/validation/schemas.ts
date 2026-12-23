@@ -31,16 +31,16 @@ export const imageUrlSchema = z
         if (!dataUrlMatch) {
           return false;
         }
-        
+
         // Estimate decoded size (base64 adds ~33% overhead)
         // A base64 string of length N encodes roughly N * 0.75 bytes
         const base64Data = dataUrlMatch[2];
         const estimatedBytes = (base64Data.length * 3) / 4;
         const maxBytes = 2 * 1024 * 1024; // 2MB
-        
+
         return estimatedBytes <= maxBytes;
       }
-      
+
       // For HTTPS URLs, delegate to httpsOnlyUrlSchema
       try {
         httpsOnlyUrlSchema.parse(value);
@@ -508,23 +508,36 @@ export function parseCampaignListQuery(
     }
   }
 
-  const sortValue = normalizeQueryValue(query.sort);
+  const sortByRaw = normalizeQueryValue(query.sortBy);
+  const sortRaw = normalizeQueryValue(query.sort);
   const sortFields: CampaignSortField[] = [
     'createdAt',
     'deadline',
     'pledgedAmount',
     'targetAmount',
+    'percentFunded',
   ];
   let sort: CampaignSortField | undefined;
-  if (sortValue !== undefined) {
-    if (!sortFields.includes(sortValue as CampaignSortField)) {
+  if (sortByRaw !== undefined) {
+    if (!sortFields.includes(sortByRaw as CampaignSortField)) {
+      issues.push({
+        code: 'custom',
+        message: `sortBy must be one of: ${sortFields.join(', ')}`,
+        path: ['sortBy'],
+      });
+    } else {
+      sort = sortByRaw as CampaignSortField;
+    }
+  }
+  if (sortRaw !== undefined) {
+    if (!sortFields.includes(sortRaw as CampaignSortField)) {
       issues.push({
         code: 'custom',
         message: `sort must be one of: ${sortFields.join(', ')}`,
         path: ['sort'],
       });
-    } else {
-      sort = sortValue as CampaignSortField;
+    } else if (sort === undefined) {
+      sort = sortRaw as CampaignSortField;
     }
   }
 
@@ -611,9 +624,7 @@ export function parseCampaignListQuery(
 export function parseTimelineQuery(query: {
   cursor?: unknown;
   limit?: unknown;
-}):
-  | { ok: true; cursor?: string; limit: number }
-  | { ok: false; issues: z.core.$ZodIssue[] } {
+}): { ok: true; cursor?: string; limit: number } | { ok: false; issues: z.core.$ZodIssue[] } {
   const issues: z.core.$ZodIssue[] = [];
 
   let cursor: string | undefined;
@@ -641,6 +652,133 @@ export function parseTimelineQuery(query: {
   return {
     ok: true,
     cursor,
+    limit: parsedLimit.ok ? (parsedLimit.value ?? 20) : 20,
+  };
+}
+
+/**
+ * Parses the query string of `GET /api/campaigns/:id/analytics`.
+ *
+ * The analytics endpoint is a pure read over one campaign and takes no
+ * query parameters. Accepting arbitrary keys would let callers silently
+ * request behaviour that does not exist (for example `?page=2`, which would
+ * look like pagination but be ignored), so any supplied key is rejected at
+ * the API boundary with a deterministic 400 instead of being dropped.
+ */
+export function parseCampaignAnalyticsQuery(
+  query: Record<string, unknown>,
+): { ok: true } | { ok: false; issues: z.core.$ZodIssue[] } {
+  const unsupportedKeys = Object.keys(query).sort();
+  if (unsupportedKeys.length === 0) {
+    return { ok: true };
+  }
+
+  return {
+    ok: false,
+    issues: unsupportedKeys.map((key) => ({
+      code: 'custom' as const,
+      message: `Unsupported query parameter: ${key}. This endpoint accepts no query parameters.`,
+      path: ['query'],
+    })),
+  };
+}
+
+/**
+ * Parses the query string of `GET /api/campaigns/:id` (issue #848).
+ *
+ * The campaign detail read model takes no query parameters: it always returns
+ * the campaign, its progress and a bounded pledge preview. Silently ignoring
+ * unknown keys makes a caller believe a filter, expansion or pagination option
+ * was applied when it was not (for example `?includeHistory=true` or
+ * `?pledgeLimit=50`), so every supplied key is rejected at the API boundary
+ * with a deterministic 400 instead of being dropped.
+ *
+ * Keys are reported in sorted order so two identical requests always produce
+ * byte-identical error details.
+ */
+export function parseCampaignDetailQuery(
+  query: Record<string, unknown>,
+): { ok: true } | { ok: false; issues: z.core.$ZodIssue[] } {
+  const unsupportedKeys = Object.keys(query).sort();
+  if (unsupportedKeys.length === 0) {
+    return { ok: true };
+  }
+
+  return {
+    ok: false,
+    issues: unsupportedKeys.map((key) => ({
+      code: 'custom' as const,
+      message: `Unsupported query parameter: ${key}. This endpoint accepts no query parameters.`,
+      path: ['query'],
+    })),
+  };
+}
+
+/**
+ * Rejects a request payload on a read-only endpoint (issue #848).
+ *
+ * `GET /api/campaigns/:id` reads nothing from the request body. Accepting one
+ * silently would let a caller send a filter/target object that looks applied
+ * but is discarded, so a non-empty body is a client error. An absent body and
+ * the empty object the JSON body parser produces for body-less requests (or
+ * for `{}`) are both accepted, which keeps normal GET clients unaffected.
+ */
+export function parseEmptyBody(
+  body: unknown,
+): { ok: true } | { ok: false; issues: z.core.$ZodIssue[] } {
+  if (body === undefined || body === null) {
+    return { ok: true };
+  }
+
+  if (typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === 0) {
+    return { ok: true };
+  }
+
+  return {
+    ok: false,
+    issues: [
+      {
+        code: 'custom' as const,
+        message: 'This endpoint does not accept a request body.',
+        path: ['body'],
+      },
+    ],
+  };
+}
+
+/**
+ * Parses optional `page` and `limit` for `GET /api/health/deep`.
+ *
+ * The deep health response exposes an ordered `components` collection
+ * (db, soroban, contract, indexer). Pagination is opt-out: page defaults to 1
+ * and limit defaults to 20, which exceeds the number of components, so a
+ * request without parameters returns every component exactly as before.
+ * Both parameters must be integers and limit is bounded to 1..100. Invalid or
+ * out-of-range values are rejected with a 400 rather than silently clamped, so
+ * a caller never receives a page it did not ask for.
+ */
+export function parseHealthPaginationQuery(query: {
+  page?: unknown;
+  limit?: unknown;
+}): { ok: true; page: number; limit: number } | { ok: false; issues: z.core.$ZodIssue[] } {
+  const parsedPage = parsePositiveIntegerQueryParam(query.page, 'page');
+  const parsedLimit = parsePositiveIntegerQueryParam(query.limit, 'limit', 100);
+  const issues: z.core.$ZodIssue[] = [];
+
+  if (!parsedPage.ok) {
+    issues.push(...parsedPage.issues);
+  }
+  if (!parsedLimit.ok) {
+    issues.push(...parsedLimit.issues);
+  }
+
+  if (issues.length > 0) {
+    return { ok: false, issues };
+  }
+
+  return {
+    ok: true,
+    page: parsedPage.ok ? (parsedPage.value ?? 1) : 1,
     limit: parsedLimit.ok ? (parsedLimit.value ?? 20) : 20,
   };
 }
