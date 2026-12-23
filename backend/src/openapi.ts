@@ -755,7 +755,16 @@ registry.registerPath({
     'Returns one campaign with its progress and a bounded, newest-first pledge preview. ' +
     'The id must be a canonical positive integer. This read model accepts no query ' +
     'parameters and no request body: any supplied query key or non-empty body is ' +
-    'rejected with a 400 VALIDATION_ERROR rather than silently ignored.',
+    'rejected with a 400 VALIDATION_ERROR rather than silently ignored. ' +
+    'Boundary behavior: a well-formed id that does not exist returns ' +
+    '404 NOT_FOUND. The deadline boundary is strict: the campaign remains ' +
+    'open/funded with canPledge true through the exact deadline instant and ' +
+    'transitions to failed (or funded/claimed once the goal is met) with ' +
+    'canPledge false on the first instant after it. Before ' +
+    'responding, the stored pledged total is reconciled against the pledges ' +
+    'table so derived status, pledgedAmount, and the pledge preview agree; ' +
+    'transient storage locks are retried a bounded number of times before a ' +
+    'clear 500 stop.',
   request: { params: z.object({ id: campaignIdParamSchema }) },
   responses: {
     200: {
@@ -909,7 +918,14 @@ registry.registerPath({
   path: '/api/campaigns/{id}/claim',
   tags: ['Campaigns'],
   summary: 'Claim a campaign',
-  description: 'Claims funds for a successfully funded campaign after the deadline.',
+  description:
+    'Claims funds for a successfully funded campaign after the deadline. ' +
+    'Boundary behavior: the campaign must be funded (pledgedAmount >= targetAmount) ' +
+    'and the deadline must be strictly in the past — a campaign funded exactly ' +
+    'at its deadline is not claimable at that instant and becomes claimable one ' +
+    'millisecond later. Only the campaign creator may claim, and a campaign can ' +
+    'be claimed exactly once: a repeated or concurrent claim is refused with ' +
+    '409 CAMPAIGN_ALREADY_CLAIMED and records no second claim event.',
   request: {
     params: z.object({ id: campaignIdParamSchema }),
     body: {
@@ -924,6 +940,7 @@ registry.registerPath({
     },
     400: validationErrorResponse,
     404: notFoundResponse,
+    409: { description: 'Campaign is already claimed (CAMPAIGN_ALREADY_CLAIMED)' },
     413: payloadTooLargeResponse,
     429: { description: 'Rate limit exceeded' },
   },

@@ -11,6 +11,10 @@ import {
   writeIndexerCursor,
 } from './eventIndexerCursor';
 import { redactReference } from './indexerBackfill';
+import {
+  isRpcConfirmationTimeout,
+  logPledgeReconcileOutcome,
+} from './pledgeReconciliationObservability';
 import { isConfirmed } from './indexerReorgHandler';
 import dotenv from 'dotenv';
 import { config } from '../config';
@@ -94,42 +98,69 @@ export interface SorobanEvent {
   [key: string]: unknown;
 }
 
+
+
 async function fetchSorobanEvents(
   startLedger: number,
 ): Promise<{ events: SorobanEvent[]; latestLedger: number }> {
   if (!CONTRACT_ID) return { events: [], latestLedger: 0 };
-  const res = await axios.post(
-    SOROBAN_RPC_URL,
-    {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'getEvents',
-      params: {
-        contractIds: [CONTRACT_ID],
-        startLedger,
-        filters: [],
-        limit: 200,
-      },
-    },
-    { headers: { 'Content-Type': 'application/json' }, timeout: 10_000 },
-  );
 
-  // Treat an incomplete response as a failed poll, not as "no events": moving
-  // on quietly would skip every event the page was supposed to contain.
-  const result = res.data?.result;
-  if (result == null || typeof result !== 'object') {
-    throw new Error('soroban getEvents: malformed RPC response');
-  }
-  const latestLedger = Number(result.latestLedger);
-  if (!Number.isFinite(latestLedger)) {
-    throw new Error('soroban getEvents: response is missing latestLedger');
-  }
-  lastKnownLedger = latestLedger;
+  for (let attempt = 1; attempt <= RPC_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const res = await axios.post(
+        SOROBAN_RPC_URL,
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'getEvents',
+          params: {
+            contractIds: [CONTRACT_ID],
+            startLedger,
+            filters: [],
+            limit: 200,
+          },
+        },
+        { headers: { 'Content-Type': 'application/json' }, timeout: 10_000 },
+      );
 
-  if (Array.isArray(result.events)) {
-    return { events: result.events as SorobanEvent[], latestLedger };
+      // Treat an incomplete response as a failed poll, not as "no events": moving
+      // on quietly would skip every event the page was supposed to contain.
+      const result = res.data?.result;
+      if (result == null || typeof result !== 'object') {
+        throw new Error('soroban getEvents: malformed RPC response');
+      }
+      const latestLedger = Number(result.latestLedger);
+      if (!Number.isFinite(latestLedger)) {
+        throw new Error('soroban getEvents: response is missing latestLedger');
+      }
+      lastKnownLedger = latestLedger;
+
+      if (Array.isArray(result.events)) {
+        return { events: result.events as SorobanEvent[], latestLedger };
+      }
+      return { events: [], latestLedger };
+    } catch (error) {
+      if (attempt === RPC_MAX_ATTEMPTS || !isRetryableRpcError(error)) {
+        throw error;
+      }
+      logInfo(
+        'soroban_rpc_retry',
+        {
+          message: `Soroban getEvents attempt ${attempt}/${RPC_MAX_ATTEMPTS} failed; retrying.`,
+          rpcMethod: 'getEvents',
+          startLedger,
+          attempt,
+          maxAttempts: RPC_MAX_ATTEMPTS,
+          reason: error instanceof Error ? error.message : String(error),
+        },
+        config.logLevel,
+      );
+      await rpcRetryDelay(attempt);
+    }
   }
-  return { events: [], latestLedger };
+
+  // Unreachable: the loop either returns or throws.
+  throw new Error('soroban getEvents: exhausted retries');
 }
 
 // ---------------------------------------------------------------------------
@@ -332,21 +363,52 @@ function handleParsedEvent(parsed: ParsedEvent): HandleResult {
           },
           config.logLevel,
         );
+        logPledgeReconcileOutcome({
+          outcome: 'rejected',
+          source: 'indexer',
+          campaignId: parsed.campaignId,
+          transactionHash: parsed.blockchainMetadata.txHash,
+          contributor: parsed.actor,
+          amount: parsed.amount,
+          ledger: parsed.ledger,
+          reason: 'unknown_campaign',
+        });
         return { outcome: 'rejected', reason: 'unknown_campaign' };
       }
 
       if (parsed.blockchainMetadata.txHash) {
         try {
-          reconcileOnChainPledge(parsed.campaignId, {
+          const reconciled = reconcileOnChainPledge(parsed.campaignId, {
             contributor: parsed.actor!,
             amount: parsed.amount!,
             transactionHash: parsed.blockchainMetadata.txHash,
             confirmedAt: parsed.timestamp,
           });
+          logPledgeReconcileOutcome({
+            outcome: 'success',
+            source: 'indexer',
+            campaignId: parsed.campaignId,
+            transactionHash: parsed.blockchainMetadata.txHash,
+            contributor: parsed.actor,
+            amount: parsed.amount,
+            existing: reconciled.existing,
+            ledger: parsed.ledger,
+          });
         } catch (reconcileErr: unknown) {
           // TRANSACTION_HASH_CONFLICT means already reconciled — that's fine
           const errorWithCode = reconcileErr as { code?: string };
           if (errorWithCode?.code === 'TRANSACTION_HASH_CONFLICT') {
+            logPledgeReconcileOutcome({
+              outcome: 'rejected',
+              source: 'indexer',
+              campaignId: parsed.campaignId,
+              transactionHash: parsed.blockchainMetadata.txHash,
+              contributor: parsed.actor,
+              amount: parsed.amount,
+              errorCode: 'TRANSACTION_HASH_CONFLICT',
+              reason: 'already_reconciled',
+              ledger: parsed.ledger,
+            });
             return { outcome: 'rejected', reason: 'already_reconciled' }; // Don't double-record
           }
           // Storage errors (locked database, I/O) are transient: retry the event.
@@ -358,6 +420,17 @@ function handleParsedEvent(parsed: ParsedEvent): HandleResult {
             { event: 'soroban_reconcile_error', campaignId: parsed.campaignId },
             config.logLevel,
           );
+          logPledgeReconcileOutcome({
+            outcome: 'rejected',
+            source: 'indexer',
+            campaignId: parsed.campaignId,
+            transactionHash: parsed.blockchainMetadata.txHash,
+            contributor: parsed.actor,
+            amount: parsed.amount,
+            errorCode: errorWithCode?.code,
+            reason: 'reconcile_failed',
+            ledger: parsed.ledger,
+          });
           return { outcome: 'rejected', reason: 'reconcile_failed' };
         }
       }

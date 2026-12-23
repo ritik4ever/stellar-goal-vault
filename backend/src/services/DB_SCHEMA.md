@@ -168,6 +168,24 @@ Known limit: the RPC returns at most 200 events per request. If one ledger holds
 more than 200 events for the contract, polling from that ledger cannot reach the
 rest, because the request has no pagination token yet.
 
+## Campaign detail read consistency
+
+`getCampaignWithProgress()` (`campaignStore.ts`) backs
+`GET /api/campaigns/:id`. Before reading it calls
+`reconcileCampaignPledgeTotals()`, which verifies the cached
+`campaigns.pledged_amount` against `SUM(amount)` of non-refunded `pledges`
+rows inside one transaction and repairs any drift. Derived state —
+`progress.status`, `pledgedAmount`, `pledgeCount`, and the pledge preview —
+is therefore computed from values that agree with the pledges table even
+after a partial write failure or a concurrent request (issue #1443).
+
+The whole detail read is wrapped in `withBoundedRetry()`
+(`services/boundedRetry.ts`): transient `SQLITE_BUSY`/`SQLITE_LOCKED` errors
+are retried up to 3 times with a short linear backoff, while any other
+failure stops immediately and surfaces as the route's generic 500. Retries
+are read-only plus the idempotent total repair, so they cannot duplicate
+pledge, claim, refund, or on-chain side effects (issue #1442).
+
 ## Pledge write boundary
 
 `addPledge()` (`campaignStore.ts`) writes three things in one
@@ -184,6 +202,15 @@ funding cap, the contributor limit and the campaign state are re-checked inside
 the transaction, so a pledge that loses a race writes nothing. A retry after a
 failure therefore commits exactly once, and a pledge that was rolled back leaves
 nothing to duplicate.
+
+After the transaction commits, `addPledge()` also runs
+`reconcileCampaignPledgeTotals()` (see "Campaign detail read consistency"):
+the stored `pledged_amount` is verified against the pledges table and any
+pre-existing drift is repaired before the updated campaign is returned, so
+the response, stored state, and remaining allowance (campaign and
+per-contributor) agree even after an earlier partial failure or a concurrent
+request (issue #1448). The repair is idempotent and writes nothing when the
+totals already agree.
 
 Databases created before versioned migrations keep this behaviour after the
 upgrade. Existing pledges and totals are untouched (old pledges keep `NULL`
@@ -220,6 +247,46 @@ Limits:
   as the pledge would close both gaps.
 - The cache key format changed when the contributor scope was added, so a key
   stored before the upgrade is not matched afterwards.
+
+## On-chain pledge reconciliation consistency
+
+`reconcileOnChainPledge()` links one local `pledges` row to a verified chain
+transaction inside the same immediate transaction that updates
+`campaigns.pledged_amount` and records the `pledged` event. The
+`idx_pledges_transaction_hash` unique partial index plus `INSERT OR IGNORE`
+make the write idempotent: a repeated submission of the same
+`transactionHash` (retry after a lost response, indexer re-poll, or a
+concurrent request) finds the existing row and returns `existing: true`
+(HTTP 200) without a second pledge, event, notification, or total change. A
+hash already bound to a different campaign is refused with 409
+`TRANSACTION_HASH_CONFLICT`. A failed attempt writes nothing, so a corrected
+retry commits exactly once.
+
+## Claim consistency
+
+`reconcileOnChainClaim()` claims a funded campaign inside one transaction.
+The `claimed_at` write is guarded (`WHERE claimed_at IS NULL`) and re-checked
+inside the transaction, so of two concurrent creator claim requests exactly
+one commits; the loser rolls back with 409 `CAMPAIGN_ALREADY_CLAIMED` and no
+second `claimed` event. The claim boundary is strict: `canClaim` requires the
+current time to be strictly after `deadline * 1000` and
+`pledged_amount >= target_amount`, so a campaign funded exactly at its
+deadline is not claimable at that instant and is claimable one millisecond
+later.
+
+## Soroban RPC retry
+
+`fetchSorobanEvents()` in `eventIndexer.ts` retries the `getEvents`
+confirmation lookup a bounded number of times (`SOROBAN_RPC_MAX_ATTEMPTS`,
+default 3, delay `SOROBAN_RPC_RETRY_DELAY_MS` per attempt, default 500 ms)
+when the failure is transient: client timeouts (`ECONNABORTED`,
+`ETIMEDOUT`), network errors, or HTTP 429/5xx — logged as
+`soroban_rpc_retry`. Client errors (4xx) and malformed responses stop
+immediately. When attempts are exhausted the error propagates to the
+scheduler's exponential backoff as the clear stop. The lookup is read-only
+and the indexer cursor only advances after events are persisted, so a retry
+or a later re-poll of the same ledger range cannot duplicate a pledge,
+claim, refund, or on-chain side effect.
 
 ## Index Strategy
 

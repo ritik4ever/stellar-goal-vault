@@ -5,6 +5,7 @@ import {
   setIdempotencyCacheEntry,
   buildIdempotencyCacheKey,
 } from '../services/idempotencyCache';
+import { logApiOutcome } from '../services/apiOutcomeObservability';
 import type { RequestWithApiKey } from './apiKeyAuth';
 
 interface IdempotencyRequest extends Request {
@@ -112,6 +113,17 @@ export function idempotencyMiddleware(
     const cached = await getIdempotencyCacheEntry(cacheKey);
     if (cached) {
       if (cached.fingerprint && cached.fingerprint !== fingerprint) {
+        // A repeated Idempotency-Key with a changed body is a distinct,
+        // actionable outcome (issue #1449): record it with the request ID and
+        // redacted context so operators can tell it apart from a rejection.
+        logApiOutcome({
+          api: 'pledge_create',
+          outcome: 'idempotency_key_reused',
+          campaignId: req.params.id as string,
+          contributor: contributorOf(req) || undefined,
+          idempotencyKey,
+          errorCode: 'IDEMPOTENCY_KEY_REUSED',
+        });
         sendError(
           res,
           422,

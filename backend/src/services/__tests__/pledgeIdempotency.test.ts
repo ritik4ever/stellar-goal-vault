@@ -137,6 +137,24 @@ describe('pledge idempotency: replay and conflicts', () => {
     expect(pledgeCount()).toBe(1);
   });
 
+  it('keeps stopping clearly when a changed amount reuses the key across retries', async () => {
+    // Issue #1447: a client that retries a reused Idempotency-Key with a
+    // changed amount gets a deterministic stop every time — never a replay of
+    // the original response and never a second pledge.
+    const app = buildApp();
+
+    await pledge(app, 'key-change', { contributor: ALICE, amount: 100 });
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const reused = await pledge(app, 'key-change', { contributor: ALICE, amount: 250 });
+      expect(reused.status).toBe(422);
+      expect(reused.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    }
+
+    expect(executions).toBe(1);
+    expect(pledgeCount()).toBe(1);
+  });
+
   it('gives different contributors who send the same key their own pledge', async () => {
     const app = buildApp();
 
