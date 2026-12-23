@@ -1225,6 +1225,11 @@ app.get('/api/open-issues', async (_req: Request, res: Response) => {
   res.json({ data });
 });
 
+app.post('/api/csp-report', (req: Request, res: Response) => {
+  logInfo('csp_violation', { report: req.body }, config.logLevel);
+  res.status(204).end();
+});
+
 const ASSET_METADATA: Record<
   string,
   { name: string; icon_url: string; min_pledge: number; max_pledge: number }
