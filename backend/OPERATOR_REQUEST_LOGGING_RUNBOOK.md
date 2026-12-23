@@ -84,6 +84,27 @@ Signals and Actions
      - Ensure logger uses a JSON formatter in production and only serializable fields are passed.
      - Standardize logging across processes and ensure no other logger writes freeform text to the same stream.
 
+6) Signal: `pledge_reconcile_outcome` records with `outcome="rpc_timeout"`
+   - Likely causes:
+     - The Soroban RPC `getEvents` confirmation lookup timed out (axios
+       `ECONNABORTED` / timeout) while polling for pledge events.
+   - Impact:
+     - Pledge transactions may already be confirmed on-chain, but local
+       reconciliation is delayed until a later poll succeeds. This is NOT a
+       rejection — do not treat it as a failed pledge.
+   - Diagnostics:
+     - Filter logs for `event="pledge_reconcile_outcome"` and
+       `outcome="rpc_timeout"`; check `rpcMethod`, `startLedger`,
+       `latestLedger`, `timeoutMs`, and `nextRetryMs` on the following
+       `soroban_event_index_error` / `soroban_indexer_backoff` records.
+     - Check `/api/health/deep` `components.indexer` freshness and
+       `components.soroban` reachability.
+   - Recovery:
+     - No data repair is needed: the indexer cursor is unchanged, so the next
+       successful poll re-reads the same ledger range and reconciles the
+       pledge. If timeouts persist, investigate the configured
+       `SOROBAN_RPC_URL` endpoint or increase `SOROBAN_POLL_INTERVAL_MS`.
+
 Quick Checks
 - Tail backend logs while making a request:
 
