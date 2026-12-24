@@ -1281,8 +1281,41 @@ app.get('/api/config', (_req: Request, res: Response) => {
   });
 });
 
-app.get('/api/stats', cacheMiddleware(60), (_req: Request, res: Response) => {
-  const stats = getGlobalStats();
+/**
+ * GET /api/stats
+ *
+ * Platform totals derived from committed campaign records.
+ * Cache contract (SGV-2026-091): responses are cached for a 60-second TTL.
+ * A hit sets `X-Cache: HIT`; a miss sets `X-Cache: MISS`. Failed refreshes
+ * (HTTP 5xx) are never cached, so the next request recomputes from the store.
+ * Error shape: the standard error envelope from the global error handler.
+ */
+app.get('/api/stats', cacheMiddleware(60), (req: Request, res: Response, next: express.NextFunction) => {
+  const requestId = (req as RequestWithId).requestId;
+  let stats: ReturnType<typeof getGlobalStats>;
+  try {
+    stats = getGlobalStats();
+  } catch (error) {
+    // Operators can tell a refresh failure from a cache miss via this event.
+    // Only the error name is logged, not the message, so store paths and
+    // other internals do not leak into logs.
+    logError(error, {
+      event: 'stats_refresh_failed',
+      operation: 'stats_refresh',
+      outcome: 'failure',
+      error_name: error instanceof Error ? error.name : 'UnknownError',
+      requestId,
+    });
+    return next(error);
+  }
+
+  logInfo('stats_refresh', {
+    operation: 'stats_refresh',
+    outcome: 'success',
+    requestId,
+    total_campaigns: stats.totalCampaigns,
+  });
+
   res.json({
     data: {
       total_campaigns: stats.totalCampaigns,
