@@ -374,6 +374,83 @@ describe('Query parameter validation', () => {
     const resultLimitOnly = parseCampaignListQuery({ limit: '10' });
     expect(resultLimitOnly.ok).toBe(false);
   });
+
+  describe('strict request validation (#843)', () => {
+    it('rejects search and q longer than 200 characters', () => {
+      const long = 'a'.repeat(201);
+      for (const field of ['search', 'q'] as const) {
+        const result = parseCampaignListQuery({ [field]: long });
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+          expect(result.issues.some((issue) => issue.path.includes(field))).toBe(true);
+        }
+      }
+    });
+
+    it('accepts search and q at exactly 200 characters', () => {
+      const exact = 'a'.repeat(200);
+      const result = parseCampaignListQuery({ search: exact, q: exact });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.data.search).toBe(exact);
+        expect(result.data.q).toBe(exact);
+      }
+    });
+
+    it('rejects createdAfter later than createdBefore', () => {
+      const result = parseCampaignListQuery({
+        createdAfter: '2025-06-01T00:00:00Z',
+        createdBefore: '2025-01-01T00:00:00Z',
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.issues.some((issue) => issue.path.includes('createdAfter'))).toBe(true);
+      }
+    });
+
+    it('accepts createdAfter equal to createdBefore', () => {
+      const ts = '2025-03-15T12:00:00Z';
+      const result = parseCampaignListQuery({ createdAfter: ts, createdBefore: ts });
+      expect(result.ok).toBe(true);
+    });
+
+    it('rejects unknown query parameters in sorted order', () => {
+      const result = parseCampaignListQuery({ zeta: '1', alpha: '2' });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.issues).toHaveLength(2);
+        expect(result.issues[0].message).toContain('Unsupported query parameter: alpha');
+        expect(result.issues[1].message).toContain('Unsupported query parameter: zeta');
+      }
+    });
+
+    it('rejects repeated or nested query parameters', () => {
+      const repeated = parseCampaignListQuery({ status: ['open', 'failed'] });
+      expect(repeated.ok).toBe(false);
+      if (!repeated.ok) {
+        expect(repeated.issues.some((issue) => issue.path.includes('status'))).toBe(true);
+      }
+
+      const nested = parseCampaignListQuery({ page: { value: '1' } });
+      expect(nested.ok).toBe(false);
+      if (!nested.ok) {
+        expect(nested.issues.some((issue) => issue.path.includes('page'))).toBe(true);
+      }
+    });
+
+    it('reports every invalid field in a single result', () => {
+      const result = parseCampaignListQuery({
+        status: 'garbage',
+        sort: 'badfield',
+        order: 'sideways',
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        const fields = result.issues.map((issue) => issue.path[0]);
+        expect(fields).toEqual(expect.arrayContaining(['status', 'sort', 'order']));
+      }
+    });
+  });
 });
 
 describe('maxPerContributor in response', () => {
