@@ -677,7 +677,7 @@ registry.registerPath({
   tags: ['Campaigns'],
   summary: 'List campaigns',
   description:
-    'List campaigns with optional filtering, sorting, and pagination. Omit both page and limit to return the full filtered set; when paginating, provide both and use a limit from 1 to 100.',
+    'List campaigns with optional filtering, sorting, and pagination. Omit both page and limit to return the full filtered set; when paginating, provide both and use a limit from 1 to 100. Unknown or repeated query parameters and non-empty request bodies are rejected with 400.',
   request: {
     query: z.object({
       page: z.coerce.number().int().min(1).optional().openapi({
@@ -687,8 +687,12 @@ registry.registerPath({
         description:
           'Items per page, from 1 to 100. Requires page; omit page and limit for all results.',
       }),
-      q: z.string().optional().openapi({ description: 'Search query (title, creator, or id).' }),
-      search: z.string().optional().openapi({ description: 'Alias for q.' }),
+      q: z.string().max(200).optional().openapi({
+        description: 'Search query (title, creator, or id). At most 200 characters.',
+      }),
+      search: z.string().max(200).optional().openapi({
+        description: 'Alias for q. At most 200 characters.',
+      }),
       asset: z.string().optional().openapi({ description: 'Comma-separated list of asset codes.' }),
       status: z.enum(['open', 'funded', 'claimed', 'failed']).optional(),
       sort: z.enum(['createdAt', 'deadline', 'pledgedAmount', 'targetAmount', 'percentFunded']).optional(),
@@ -708,12 +712,12 @@ registry.registerPath({
         .string()
         .datetime()
         .optional()
-        .openapi({ description: 'ISO 8601 timestamp.' }),
+        .openapi({ description: 'ISO 8601 timestamp. Must not be later than createdBefore.' }),
       createdBefore: z
         .string()
         .datetime()
         .optional()
-        .openapi({ description: 'ISO 8601 timestamp.' }),
+        .openapi({ description: 'ISO 8601 timestamp. Must not be earlier than createdAfter.' }),
     }),
   },
   responses: {

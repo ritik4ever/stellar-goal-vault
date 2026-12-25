@@ -448,3 +448,127 @@ describe('GET /api/campaigns edge and failure states (#1440)', () => {
     });
   });
 });
+
+/**
+ * Strict request validation at the API boundary (issue #843).
+ *
+ * `GET /api/campaigns` accepts a fixed set of query parameters and no request
+ * body. Anything malformed, out of range, unknown or repeated is rejected with
+ * a deterministic 400 rather than being silently dropped, while valid requests
+ * keep their existing 200 behaviour.
+ */
+describe('GET /api/campaigns strict request validation (#843)', () => {
+  it('rejects unknown query parameters with a deterministic 400', async () => {
+    const first = await request(app).get('/api/campaigns?pageSize=10');
+    const second = await request(app).get('/api/campaigns?pageSize=10');
+
+    expect(first.status).toBe(400);
+    expect(first.body.error.code).toBe('VALIDATION_ERROR');
+    expect(first.body.error.message).toContain('Unsupported query parameter: pageSize');
+    expect(first.body.error.details).toEqual([expect.objectContaining({ field: 'query' })]);
+    expect(typeof first.body.error.requestId).toBe('string');
+
+    expect({ ...second.body.error, requestId: undefined }).toEqual({
+      ...first.body.error,
+      requestId: undefined,
+    });
+    expect(first.headers['x-cache']).toBeUndefined();
+  });
+
+  it('reports every unknown query parameter in sorted order', async () => {
+    const res = await request(app).get('/api/campaigns?zeta=1&alpha=2');
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.details).toHaveLength(2);
+    expect(res.body.error.details[0].message).toContain('Unsupported query parameter: alpha');
+    expect(res.body.error.details[1].message).toContain('Unsupported query parameter: zeta');
+  });
+
+  it('rejects repeated query parameters instead of silently using the first value', async () => {
+    const res = await request(app).get('/api/campaigns?status=open&status=failed');
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(res.body.error.details).toEqual(
+      expect.arrayContaining([expect.objectContaining({ field: 'status' })]),
+    );
+  });
+
+  it('rejects a non-empty request body on this read-only endpoint', async () => {
+    const res = await request(app).get('/api/campaigns').send({ page: 1, limit: 10 });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(res.body.error.message).toContain('does not accept a request body');
+    expect(res.body.error.details).toEqual([expect.objectContaining({ field: 'body' })]);
+  });
+
+  it('rejects search and q longer than 200 characters and accepts the exact limit', async () => {
+    const long = 'a'.repeat(201);
+    const exact = 'b'.repeat(200);
+
+    for (const field of ['search', 'q']) {
+      const tooLong = await request(app).get(`/api/campaigns?${field}=${long}`);
+      expect(tooLong.status).toBe(400);
+      expect(tooLong.body.error.code).toBe('VALIDATION_ERROR');
+      expect(tooLong.body.error.details).toEqual(
+        expect.arrayContaining([expect.objectContaining({ field })]),
+      );
+
+      const atLimit = await request(app).get(`/api/campaigns?${field}=${exact}`);
+      expect(atLimit.status).toBe(200);
+    }
+  });
+
+  it('rejects createdAfter later than createdBefore and accepts equal instants', async () => {
+    const reversed = await request(app).get(
+      '/api/campaigns?createdAfter=2025-06-01T00:00:00Z&createdBefore=2025-01-01T00:00:00Z',
+    );
+    expect(reversed.status).toBe(400);
+    expect(reversed.body.error.code).toBe('VALIDATION_ERROR');
+    expect(reversed.body.error.details).toEqual(
+      expect.arrayContaining([expect.objectContaining({ field: 'createdAfter' })]),
+    );
+
+    const ts = '2025-03-15T12:00:00Z';
+    const sameInstant = await request(app).get(
+      `/api/campaigns?createdAfter=${encodeURIComponent(ts)}&createdBefore=${encodeURIComponent(ts)}`,
+    );
+    expect(sameInstant.status).toBe(200);
+  });
+
+  it('reports every invalid field in a single response', async () => {
+    const res = await request(app).get(
+      '/api/campaigns?status=garbage&sort=badfield&order=sideways',
+    );
+
+    expect(res.status).toBe(400);
+    const fields = res.body.error.details.map((detail: { field: string }) => detail.field);
+    expect(fields).toEqual(expect.arrayContaining(['status', 'sort', 'order']));
+  });
+
+  it('keeps current behaviour for valid requests', async () => {
+    seedCampaignWithCreatedAt(1_700_000_400_100, { title: 'Valid list request' });
+
+    const plain = await request(app).get('/api/campaigns');
+    const trailingQuestionMark = await request(app).get('/api/campaigns?');
+    const emptyBody = await request(app).get('/api/campaigns').send({});
+    const filtered = await request(app).get(
+      '/api/campaigns?asset=USDC&status=open&page=1&limit=10&sort=createdAt&order=asc',
+    );
+
+    expect(plain.status).toBe(200);
+    expect(trailingQuestionMark.status).toBe(200);
+    expect(emptyBody.status).toBe(200);
+    expect(Array.isArray(plain.body.data)).toBe(true);
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.pagination).toMatchObject({
+      total: 1,
+      page: 1,
+      limit: 10,
+      totalPages: 1,
+      hasPreviousPage: false,
+      hasNextPage: false,
+    });
+  });
+});

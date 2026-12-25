@@ -98,7 +98,47 @@ export interface SorobanEvent {
   [key: string]: unknown;
 }
 
+/**
+ * Bounded retries for the Soroban `getEvents` confirmation lookup (issue
+ * #1452). The pledge may already be confirmed on-chain while the RPC read
+ * times out, so a transient failure is retried a few times inside the poll
+ * before the error propagates to the scheduler's exponential backoff — the
+ * clear stop. The lookup is read-only and the cursor only advances after
+ * events are persisted, so retries can never duplicate a pledge, claim,
+ * refund, or on-chain side effect.
+ */
+const RPC_MAX_ATTEMPTS = Math.max(1, Number(process.env.SOROBAN_RPC_MAX_ATTEMPTS ?? 3));
+const RPC_RETRY_DELAY_MS = Math.max(0, Number(process.env.SOROBAN_RPC_RETRY_DELAY_MS ?? 500));
 
+/**
+ * Retryable RPC failures: client-side timeouts, network-level errors, and
+ * server-side 429/5xx responses. Client errors (4xx) and malformed-response
+ * errors are permanent for this request and stop immediately.
+ */
+export function isRetryableRpcError(error: unknown): boolean {
+  const candidate = error as {
+    code?: unknown;
+    response?: { status?: unknown };
+  } | null;
+  const code = typeof candidate?.code === 'string' ? candidate.code : '';
+  if (
+    code === 'ECONNABORTED' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET' ||
+    code === 'ECONNREFUSED' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ENOTFOUND' ||
+    code === 'ERR_NETWORK'
+  ) {
+    return true;
+  }
+  const status = candidate?.response?.status;
+  return typeof status === 'number' && (status === 429 || status >= 500);
+}
+
+function rpcRetryDelay(attempt: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, RPC_RETRY_DELAY_MS * attempt));
+}
 
 async function fetchSorobanEvents(
   startLedger: number,

@@ -64,6 +64,11 @@ import {
 import { fetchOpenIssues } from './services/openIssues';
 import { ensureSorobanRefundConfig, verifyRefundTransaction } from './services/sorobanRpc';
 
+import {
+  classifyRouteFailure,
+  logApiOutcome,
+} from './services/apiOutcomeObservability';
+import { logPledgeReconcileOutcome } from './services/pledgeReconciliationObservability';
 import { AppError, ApiErrorResponse } from './types/errors';
 import {
   campaignIdSchema,
@@ -600,9 +605,18 @@ app.get(
 
 app.get('/api/campaigns', async (req: Request, res: Response, next: express.NextFunction) => {
   try {
+    // Validate the whole request boundary before touching the cache or storage.
+    // Unknown/repeated query parameters and non-empty request bodies are
+    // rejected with a deterministic 400 instead of being silently ignored
+    // (issue #843).
     const queryResult = parseCampaignListQuery(req.query as Record<string, unknown>);
     if (!queryResult.ok) {
       sendValidationError(queryResult.issues);
+    }
+
+    const parsedBody = parseEmptyBody(req.body);
+    if (!parsedBody.ok) {
+      sendValidationError(parsedBody.issues);
     }
 
     const params = queryResult.data;

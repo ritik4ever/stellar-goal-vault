@@ -429,10 +429,52 @@ export interface CampaignListQueryParams {
   createdBefore?: number;
 }
 
+export const CAMPAIGN_LIST_QUERY_PARAMS = [
+  'page',
+  'limit',
+  'search',
+  'q',
+  'asset',
+  'status',
+  'sort',
+  'sortBy',
+  'order',
+  'includeDeleted',
+  'include_archived',
+  'createdAfter',
+  'createdBefore',
+] as const;
+
+const CAMPAIGN_LIST_SEARCH_MAX_LENGTH = 200;
+
 export function parseCampaignListQuery(
   query: Record<string, unknown>,
 ): { ok: true; data: CampaignListQueryParams } | { ok: false; issues: z.core.$ZodIssue[] } {
   const issues: z.core.$ZodIssue[] = [];
+
+  // Reject unknown and non-scalar query parameters instead of ignoring them.
+  // Silently dropping an unsupported filter makes the caller believe it was
+  // applied, and repeated/nested parameters are ambiguous. Keys are reported
+  // in sorted order so identical requests produce identical error details.
+  for (const key of Object.keys(query).sort()) {
+    if (!(CAMPAIGN_LIST_QUERY_PARAMS as readonly string[]).includes(key)) {
+      issues.push({
+        code: 'custom',
+        message: `Unsupported query parameter: ${key}. Supported parameters: ${CAMPAIGN_LIST_QUERY_PARAMS.join(', ')}.`,
+        path: ['query'],
+      });
+      continue;
+    }
+    const value = query[key];
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      issues.push({
+        code: 'custom',
+        message: `${key} must be provided at most once as a single value.`,
+        path: [key],
+      });
+    }
+  }
+
   const pageStr = singleCampaignListQueryParam(query.page);
   const limitStr = singleCampaignListQueryParam(query.limit);
   let page: number | undefined;
@@ -470,8 +512,28 @@ export function parseCampaignListQuery(
     }
   }
 
-  const search = normalizeQueryValue(query.search);
-  const q = normalizeQueryValue(query.q);
+  const searchRaw = normalizeQueryValue(query.search);
+  const qRaw = normalizeQueryValue(query.q);
+  if (searchRaw !== undefined && searchRaw.length > CAMPAIGN_LIST_SEARCH_MAX_LENGTH) {
+    issues.push({
+      code: 'custom',
+      message: `search must be at most ${CAMPAIGN_LIST_SEARCH_MAX_LENGTH} characters.`,
+      path: ['search'],
+    });
+  }
+  if (qRaw !== undefined && qRaw.length > CAMPAIGN_LIST_SEARCH_MAX_LENGTH) {
+    issues.push({
+      code: 'custom',
+      message: `q must be at most ${CAMPAIGN_LIST_SEARCH_MAX_LENGTH} characters.`,
+      path: ['q'],
+    });
+  }
+  const search =
+    searchRaw !== undefined && searchRaw.length <= CAMPAIGN_LIST_SEARCH_MAX_LENGTH
+      ? searchRaw
+      : undefined;
+  const q =
+    qRaw !== undefined && qRaw.length <= CAMPAIGN_LIST_SEARCH_MAX_LENGTH ? qRaw : undefined;
   const assetCodes = parseAssetCodes(query.asset);
   let asset: string[] | undefined;
   if (query.asset !== undefined && assetCodes === null) {
@@ -597,6 +659,14 @@ export function parseCampaignListQuery(
         path: ['createdBefore'],
       });
     }
+  }
+
+  if (createdAfter !== undefined && createdBefore !== undefined && createdAfter > createdBefore) {
+    issues.push({
+      code: 'custom',
+      message: 'createdAfter must not be later than createdBefore.',
+      path: ['createdAfter'],
+    });
   }
 
   if (issues.length > 0) {
