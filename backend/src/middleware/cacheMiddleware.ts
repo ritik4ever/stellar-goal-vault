@@ -5,6 +5,10 @@ interface CacheableRequest extends Request {
   cacheKey?: string;
 }
 
+// Health responses carry per-request tracing data and live status, so they
+// must never be served from a shared cache.
+const UNCACHEABLE_PATHS = new Set(['/api/health', '/api/health/deep']);
+
 /**
  * Cache middleware for GET requests.
  * Caches responses for read-only endpoints with configurable TTL.
@@ -13,7 +17,7 @@ interface CacheableRequest extends Request {
 export function cacheMiddleware(ttlSeconds: number = 300) {
   return async (req: CacheableRequest, res: Response, next: NextFunction): Promise<void> => {
     // Only cache GET requests
-    if (req.method !== 'GET' || !isCacheAvailable()) {
+    if (req.method !== 'GET' || !isCacheAvailable() || UNCACHEABLE_PATHS.has(req.path)) {
       return next();
     }
 

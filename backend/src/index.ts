@@ -418,6 +418,7 @@ export function filterCampaignList(
 
 app.get('/api/health', (req: Request, res: Response, next: express.NextFunction) => {
   const start = process.hrtime();
+  const requestId = (req as RequestWithId).requestId;
   try {
     const database = checkDbHealth();
     const indexer = getIndexerStatus();
@@ -437,6 +438,7 @@ app.get('/api/health', (req: Request, res: Response, next: express.NextFunction)
       indexer_healthy: indexer.isHealthy,
       indexer_freshness: indexer.freshness,
       indexer_lag_ms: indexer.lagMs,
+      requestId,
     });
 
     const memUsage = process.memoryUsage();
@@ -455,6 +457,7 @@ app.get('/api/health', (req: Request, res: Response, next: express.NextFunction)
       database,
       indexer,
       memory,
+      requestId,
     });
   } catch (error) {
     const end = process.hrtime(start);
@@ -464,7 +467,7 @@ app.get('/api/health', (req: Request, res: Response, next: express.NextFunction)
       operation: 'health_check_shallow',
       outcome: 'failure',
       latency_ms: latencyMs,
-      requestId: (req as RequestWithId).requestId,
+      requestId,
     });
     return next(error);
   }
@@ -475,6 +478,7 @@ app.get(
   applyRateLimit(1000),
   async (req: Request, res: Response, next: express.NextFunction) => {
     const start = process.hrtime();
+    const requestId = (req as RequestWithId).requestId;
     try {
       // The deep response exposes an ordered `components` collection, so it
       // supports bounded pagination via page/limit (defaults 1 / 20, limit capped
@@ -528,6 +532,7 @@ app.get(
         indexer_freshness: indexer.freshness,
         indexer_lag_ms: indexer.lagMs,
         has_contract_id: hasContractId,
+        requestId,
       });
 
       const memUsage = process.memoryUsage();
@@ -582,6 +587,7 @@ app.get(
           hasPreviousPage: page > 1 && total > 0,
           hasNextPage: page < totalPages,
         },
+        requestId,
       });
     } catch (error) {
       const end = process.hrtime(start);
@@ -591,7 +597,7 @@ app.get(
         operation: 'health_check_deep',
         outcome: 'failure',
         latency_ms: latencyMs,
-        requestId: (req as RequestWithId).requestId,
+        requestId,
       });
       return next(error);
     }

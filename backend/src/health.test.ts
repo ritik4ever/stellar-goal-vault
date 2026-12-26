@@ -14,6 +14,8 @@ import path from 'path';
 import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { REQUEST_ID_HEADER } from './middleware/requestId';
+
 const TEST_DB_PATH = path.join('/tmp', `health-test-${process.pid}.db`);
 process.env.DB_PATH = TEST_DB_PATH;
 process.env.CONTRACT_ID = '';
@@ -72,6 +74,53 @@ describe('GET /api/health', () => {
     it('uptimeSeconds is a non-negative number', async () => {
       const res = await request(app).get('/api/health');
       expect(res.body.uptimeSeconds).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  describe('request tracing', () => {
+    it('echoes the incoming request ID in the header and response body', async () => {
+      const res = await request(app).get('/api/health').set(REQUEST_ID_HEADER, 'health-trace-123');
+
+      expect(res.headers[REQUEST_ID_HEADER.toLowerCase()]).toBe('health-trace-123');
+      expect(res.body.requestId).toBe('health-trace-123');
+    });
+
+    it('generates a matching request ID when the header is missing', async () => {
+      const res = await request(app).get('/api/health');
+      const generatedId = res.headers[REQUEST_ID_HEADER.toLowerCase()];
+
+      expect(generatedId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
+      expect(res.body.requestId).toBe(generatedId);
+    });
+
+    it('includes the request ID in shallow health structured logs', async () => {
+      vi.spyOn(await import('./services/eventIndexer'), 'getIndexerStatus').mockReturnValue({
+        lastSuccessfulPollTime: Date.now(),
+        lastKnownLedger: 42,
+        isHealthy: true,
+        consecutiveFailures: 0,
+        lagMs: 1000,
+        freshness: 'fresh',
+        staleLagMs: 300000,
+        freshLagMs: 30000,
+      });
+      const { logger } = await import('./logger');
+      const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => undefined);
+
+      const res = await request(app).get('/api/health').set(REQUEST_ID_HEADER, 'health-log-trace');
+
+      expect(res.status).toBe(200);
+      const payload = infoSpy.mock.calls
+        .map(([entry]) => entry as Record<string, unknown>)
+        .find((entry) => entry?.event === 'health_check');
+      expect(payload).toMatchObject({
+        event: 'health_check',
+        operation: 'health_check_shallow',
+        requestId: 'health-log-trace',
+      });
+      expect(JSON.stringify(payload)).not.toContain('authorization');
     });
   });
 
@@ -315,6 +364,27 @@ describe('GET /api/health/deep', () => {
           /^(up|down)$/,
         );
       }
+    });
+
+    it('includes the request ID in the header, body and structured log', async () => {
+      const { logger } = await import('./logger');
+      const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => undefined);
+
+      const res = await request(app)
+        .get('/api/health/deep')
+        .set(REQUEST_ID_HEADER, 'deep-health-trace');
+
+      expect(res.headers[REQUEST_ID_HEADER.toLowerCase()]).toBe('deep-health-trace');
+      expect(res.body.requestId).toBe('deep-health-trace');
+
+      const payload = infoSpy.mock.calls
+        .map(([entry]) => entry as Record<string, unknown>)
+        .find((entry) => entry?.event === 'health_check');
+      expect(payload).toMatchObject({
+        event: 'health_check',
+        operation: 'health_check_deep',
+        requestId: 'deep-health-trace',
+      });
     });
   });
 
